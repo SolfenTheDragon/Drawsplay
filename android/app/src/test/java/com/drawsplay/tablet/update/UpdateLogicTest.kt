@@ -1,5 +1,6 @@
 package com.drawsplay.tablet.update
 
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,6 +32,29 @@ class UpdateLogicTest {
         assertEquals(a, sums["DrawSplay.APK"])
         assertEquals(b.lowercase(), sums["DrawSplay-linux-v1.0.0.tar.gz"])
         assertEquals(2, sums.size)
+    }
+
+    @Test
+    fun randomChecksumTextKeepsItsShape() {
+        // Seeded xorshift-style fuzz: random bytes shaped like sha256sum
+        // output must parse without crashing and keep the parser's promises
+        // (64-char lowercase digests, whitespace-free names), and whatever
+        // parses must re-serialize and re-parse to the same map.
+        val rnd = Random(0x5EED1210)
+        val alphabet = "0123456789abcdefABCDEF._- \n"
+        fun text() = buildString {
+            repeat(rnd.nextInt(4, 400)) { append(alphabet[rnd.nextInt(alphabet.length)]) }
+        }
+        repeat(2_000) {
+            val sums = parseSha256Sums(text())
+            for ((name, digest) in sums) {
+                assertEquals(64, digest.length)
+                assertEquals(digest.lowercase(), digest)
+                assertTrue("bad name ${name.map { it.code }}", name.isNotEmpty() && name.none { it.isWhitespace() })
+            }
+            val reserialized = sums.entries.joinToString("\n") { (name, digest) -> "$digest  $name" }
+            assertEquals(sums, parseSha256Sums(reserialized))
+        }
     }
 
     @Test

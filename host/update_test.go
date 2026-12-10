@@ -40,6 +40,13 @@ func TestParseSHA256Sums(t *testing.T) {
 	if got["DrawSplay-linux-v1.0.0.tar.gz"] != a || got["DrawSplay.APK"] != strings.ToLower(b) || len(got) != 2 {
 		t.Fatalf("parseSHA256Sums = %v", got)
 	}
+	// 64-character fields that are not hex are skipped, not stored: two
+	// multibyte capitals lowercase past 64 bytes, which is why the shape
+	// check is hex and not length alone (fuzz FuzzParseSHA256Sums).
+	unicode := strings.Repeat("İ", 2) + strings.Repeat("a", 60)
+	if got := parseSHA256Sums(unicode + "  x\n" + strings.Repeat("z", 64) + "  y\n"); len(got) != 0 {
+		t.Fatalf("non-hex 64-char fields must be skipped, got %v", got)
+	}
 }
 
 // fakeReleaseServer serves a latest-release document whose assets point back

@@ -441,7 +441,14 @@ func parseSHA256Sums(text string) map[string]string {
 		if len(fields) != 2 || len(fields[0]) != 64 {
 			continue
 		}
-		out[strings.TrimPrefix(fields[1], "*")] = strings.ToLower(fields[0])
+		digest := strings.ToLower(fields[0])
+		// The hex check pins the shape the callers compare against:
+		// ToLower alone can grow a 64-byte field past 64 bytes (a
+		// multibyte uppercase letter lowercases to two or more).
+		if _, err := hex.DecodeString(digest); err != nil {
+			continue
+		}
+		out[strings.TrimPrefix(fields[1], "*")] = digest
 	}
 	return out
 }
