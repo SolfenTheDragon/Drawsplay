@@ -7,7 +7,7 @@ package main
 // wlr-output-management (wlr_output_mgmt_linux.go), and recorded with
 // wlr-screencopy.
 //
-// mango's IPC socket (MANGO_INSTANCE_SIGNATURE) takes one command per line
+// mango's IPC socket (mango_instance_linux.go finds it) takes one command per line
 // and answers with one line of JSON. It can make and destroy headless outputs
 // but not set their mode, hence wlr-output-management. Its only way to
 // change a device rule at runtime, setoption, also reruns the configuration's
@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -46,18 +45,6 @@ var (
 	// mangoCreateWait bounds the wait for a new output to show up.
 	mangoCreateWait = 2 * time.Second
 )
-
-// mangoSocket is the running mango's IPC socket, or "".
-func mangoSocket() string {
-	sock := os.Getenv("MANGO_INSTANCE_SIGNATURE")
-	if sock == "" {
-		return ""
-	}
-	if fi, err := os.Stat(sock); err != nil || fi.Mode()&os.ModeSocket == 0 {
-		return ""
-	}
-	return sock
-}
 
 // mangoCall sends one command and returns the reply's line.
 func mangoCall(sock, cmd string) ([]byte, error) {

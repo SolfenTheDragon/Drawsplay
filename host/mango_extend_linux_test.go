@@ -42,6 +42,8 @@ func (m *fakeMango) serve(c net.Conn) {
 		om.add(fakeHeadlessHead("Drawsplay", true))
 	case "dispatch destroy_all_virtual_output":
 		om.remove(func(h *fakeWlrHead) bool { return h.headless })
+	case "get version":
+		reply = `{"version":"0.19.14"}`
 	case "get all-devices":
 		data, _ := json.Marshal(map[string]any{"devices": devices})
 		reply = string(data)
@@ -83,6 +85,9 @@ func mangoFixture(t *testing.T, heads ...*fakeWlrHead) (mangoBackend, *fakeMango
 	b, ok := detectWlExtBackend().(mangoBackend)
 	if !ok || b.sock != sock {
 		t.Fatalf("MANGO_INSTANCE_SIGNATURE did not select mango: %v", detectWlExtBackend())
+	}
+	if got := m.takeCmds(); len(got) == 0 || got[0] != "get version" {
+		t.Fatalf("detection asked %q", got)
 	}
 	return b, m, om
 }
@@ -264,6 +269,8 @@ func TestMangoIPCErrors(t *testing.T) {
 	if _, err := mangoCall(sock, "get version\ndispatch quit"); err == nil {
 		t.Fatal("a command with a newline was sent")
 	}
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("MANGO_INSTANCE_SIGNATURE", filepath.Join(dir, "missing.sock"))
 	if mangoSocket() != "" {
 		t.Fatal("a missing socket was accepted")

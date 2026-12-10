@@ -307,6 +307,8 @@ func TestKWinDesktopEntryQuotesExec(t *testing.T) {
 }
 
 func TestDetectWlExtBackendNeedsALiveCompositor(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", shortTempDir(t)) // no mango there
+	t.Setenv("MANGO_INSTANCE_SIGNATURE", "")
 	t.Setenv("SWAYSOCK", "/nonexistent/sway.sock")
 	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "")
 	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
