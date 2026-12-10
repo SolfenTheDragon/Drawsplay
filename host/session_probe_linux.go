@@ -66,6 +66,7 @@ var (
 	procComm      = readProcComm
 	procParent    = readProcParent
 	procCmdline   = readProcCmdline
+	procList      = listProcs
 	// x11SocketDir holds the X servers' sockets.
 	x11SocketDir = "/tmp/.X11-unix"
 )
@@ -107,13 +108,29 @@ var compositorDesktops = map[string]string{
 	"cosmic-comp":     "COSMIC",
 }
 
-// sessionDesktops maps logind's desktop names to XDG_CURRENT_DESKTOP names.
-var sessionDesktops = map[string]string{
-	"gnome": "GNOME", "gnome-xorg": "GNOME", "ubuntu": "GNOME", "ubuntu-xorg": "GNOME",
-	"plasma": "KDE", "plasmax11": "KDE", "kde": "KDE",
-	"cinnamon": "X-Cinnamon", "cinnamon-wayland": "X-Cinnamon",
-	"hyprland": "Hyprland", "sway": "sway", "mango": "mango",
-	"xfce": "XFCE", "mate": "MATE", "lxqt": "LXQt", "budgie-desktop": "Budgie",
+// sessionDesktopParts maps a part of logind's desktop name (the session
+// file's, so it varies: plasma, plasmawayland, plasmax11, gnome-xorg,
+// ubuntu, hyprland-uwsm) to an XDG_CURRENT_DESKTOP name. The first match
+// wins.
+var sessionDesktopParts = []struct{ part, desktop string }{
+	{"plasma", "KDE"}, {"kde", "KDE"},
+	{"cinnamon", "X-Cinnamon"},
+	{"gnome", "GNOME"}, {"ubuntu", "GNOME"}, {"pop", "GNOME"},
+	{"hyprland", "Hyprland"}, {"sway", "sway"}, {"mango", "mango"},
+	{"xfce", "XFCE"}, {"mate", "MATE"}, {"lxqt", "LXQt"}, {"budgie", "Budgie"},
+	{"labwc", "labwc"}, {"river", "river"}, {"niri", "niri"}, {"wayfire", "Wayfire"}, {"cosmic", "COSMIC"},
+}
+
+// sessionDesktop is the XDG_CURRENT_DESKTOP name of logind's desktop name,
+// or "".
+func sessionDesktop(name string) string {
+	name = strings.ToLower(name)
+	for _, p := range sessionDesktopParts {
+		if strings.Contains(name, p.part) {
+			return p.desktop
+		}
+	}
+	return ""
 }
 
 // refreshLinuxSession finds the session and puts it into the environment.
@@ -215,7 +232,7 @@ func probeLinuxSession(dir, envWayland, envDisplay string) (linuxSessionInfo, er
 	if !ok {
 		return probeBySockets(dir, envWayland, envDisplay)
 	}
-	info := linuxSessionInfo{Type: sess.Type, Source: "logind", Desktop: sessionDesktops[strings.ToLower(sess.Desktop)]}
+	info := linuxSessionInfo{Type: sess.Type, Source: "logind", Desktop: sessionDesktop(sess.Desktop)}
 	if sess.Type == "x11" {
 		if sess.Display == "" {
 			return linuxSessionInfo{}, errors.New("logind names no X display for the X11 session")
@@ -232,12 +249,24 @@ func probeLinuxSession(dir, envWayland, envDisplay string) (linuxSessionInfo, er
 		}
 	}
 	if len(mine) == 0 {
-		// A compositor started as a user service (uwsm, for one) is not in
-		// the login session: go by its name.
+		// A compositor started as a user service (KWin in Plasma 6, any
+		// under uwsm) is not in the login session: go by its name.
 		for _, w := range socks {
-			if d := compositorDesktops[w.comm]; d != "" && (strings.EqualFold(d, info.Desktop) || strings.EqualFold(w.comm, sess.Desktop)) {
+			if d := compositorDesktops[w.comm]; d != "" && info.Desktop != "" && strings.EqualFold(d, info.Desktop) {
 				mine = append(mine, w)
 			}
+		}
+	}
+	if len(mine) == 0 {
+		// A compositor of an unknown name: the only top-level one.
+		var top []waylandSocket
+		for _, w := range socks {
+			if !processNested(w.pid) {
+				top = append(top, w)
+			}
+		}
+		if len(top) == 1 {
+			mine = top
 		}
 	}
 	w, err := pickWaylandSocket(mine, envWayland)
@@ -455,17 +484,7 @@ func x11SocketLive(display string) bool {
 // read: the one the X server was started with (-auth), else XAUTHORITY,
 // else ~/.Xauthority. "" leaves XAUTHORITY as it is.
 func xAuthorityFor(display string) string {
-	var cands []string
-	if p, err := x11SocketPath(display); err == nil {
-		if pid, err := socketPeerPID(p); err == nil {
-			args := procCmdline(pid)
-			for i, a := range args {
-				if a == "-auth" && i+1 < len(args) {
-					cands = append(cands, args[i+1])
-				}
-			}
-		}
-	}
+	cands := xServerAuthFiles(display)
 	cands = append(cands, os.Getenv("XAUTHORITY"))
 	if home, err := os.UserHomeDir(); err == nil {
 		cands = append(cands, filepath.Join(home, ".Xauthority"))
@@ -480,6 +499,72 @@ func xAuthorityFor(display string) string {
 		}
 	}
 	return ""
+}
+
+// xServerAuthFiles lists the -auth files of the X servers serving display:
+// the socket's owner, then an X server under it (a compositor that holds
+// the socket hands it to XWayland, which has the -auth: KWin, Mutter), then
+// any other X server of that display.
+func xServerAuthFiles(display string) []string {
+	owner := 0
+	if p, err := x11SocketPath(display); err == nil {
+		if pid, err := socketPeerPID(p); err == nil {
+			owner = pid
+		}
+	}
+	type server struct {
+		auth string
+		rank int
+	}
+	var servers []server
+	for _, pid := range procList() {
+		rank := 2
+		switch {
+		case pid == owner:
+			rank = 0
+		case owner != 0 && descendsFrom(pid, owner):
+			rank = 1
+		}
+		if rank > 0 && !xServerComm(procComm(pid)) {
+			continue
+		}
+		args := procCmdline(pid)
+		serves := pid == owner
+		auth := ""
+		for i, a := range args {
+			if i > 0 && a == display {
+				serves = true
+			}
+			if a == "-auth" && i+1 < len(args) {
+				auth = args[i+1]
+			}
+		}
+		if serves && auth != "" {
+			servers = append(servers, server{auth, rank})
+		}
+	}
+	sort.SliceStable(servers, func(i, j int) bool { return servers[i].rank < servers[j].rank })
+	out := make([]string, len(servers))
+	for i, s := range servers {
+		out[i] = s.auth
+	}
+	return out
+}
+
+func xServerComm(comm string) bool {
+	return comm == "Xwayland" || comm == "Xorg" || comm == "X" || comm == "Xvfb"
+}
+
+// listProcs lists the pids in /proc.
+func listProcs() []int {
+	entries, _ := os.ReadDir("/proc")
+	var out []int
+	for _, e := range entries {
+		if pid, err := strconv.Atoi(e.Name()); err == nil {
+			out = append(out, pid)
+		}
+	}
+	return out
 }
 
 func readProcComm(pid int) string {

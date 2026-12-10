@@ -34,9 +34,9 @@ func newFakeSystem(t *testing.T) *fakeSystem {
 	saved := []func(){}
 	save := func(restore func()) { saved = append(saved, restore) }
 	{
-		v1, v2, v3, v4, v5, v6, v7, v8 := logindUserSessions, logindSessionOfPID, socketPeerPID, procComm, procParent, procCmdline, processNested, x11SocketDir
+		v1, v2, v3, v4, v5, v6, v7, v8, v9 := logindUserSessions, logindSessionOfPID, socketPeerPID, procComm, procParent, procCmdline, processNested, x11SocketDir, procList
 		save(func() {
-			logindUserSessions, logindSessionOfPID, socketPeerPID, procComm, procParent, procCmdline, processNested, x11SocketDir = v1, v2, v3, v4, v5, v6, v7, v8
+			logindUserSessions, logindSessionOfPID, socketPeerPID, procComm, procParent, procCmdline, processNested, x11SocketDir, procList = v1, v2, v3, v4, v5, v6, v7, v8, v9
 		})
 	}
 	logindUserSessions = func() ([]logindSession, error) {
@@ -56,6 +56,22 @@ func newFakeSystem(t *testing.T) *fakeSystem {
 	procParent = func(pid int) int { return s.parent[pid] }
 	procCmdline = func(pid int) []string { return s.cmdline[pid] }
 	processNested = func(pid int) bool { return s.nested[pid] }
+	procList = func() []int {
+		seen := map[int]bool{}
+		for _, m := range []map[int]string{s.comm} {
+			for pid := range m {
+				seen[pid] = true
+			}
+		}
+		for pid := range s.cmdline {
+			seen[pid] = true
+		}
+		var out []int
+		for pid := range seen {
+			out = append(out, pid)
+		}
+		return out
+	}
 	x11SocketDir = s.x11
 	t.Cleanup(func() {
 		for _, r := range saved {
@@ -98,6 +114,7 @@ func (s *fakeSystem) xwayland(pid, parent, n int) string {
 	if err := os.WriteFile(auth, nil, 0o600); err != nil {
 		s.t.Fatal(err)
 	}
+	s.comm[pid] = "Xwayland"
 	s.cmdline[pid] = []string{"Xwayland", ":" + strconv.Itoa(n), "-rootless", "-auth", auth}
 	return auth
 }
@@ -161,11 +178,30 @@ func TestSessionProbeFindsAnX11Session(t *testing.T) {
 }
 
 func TestSessionProbeFindsAUserServiceCompositorByName(t *testing.T) {
-	// Started by uwsm as a user service: not in the login session.
+	// KWin in Plasma 6, as seen on a real system: a user service, not in
+	// the login session. kwin_wayland_wrapper holds the Wayland and X
+	// sockets and hands the X one to Xwayland, under kwin_wayland, which
+	// alone has the -auth file; ~/.Xauthority holds a stale cookie.
 	s := newFakeSystem(t)
+	t.Setenv("HOME", s.run)
+	if err := os.WriteFile(filepath.Join(s.run, ".Xauthority"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s.compositor(300, "kwin_wayland_wr", "wayland-0")
-	s.logind = []logindSession{{Path: "/s/2", Type: "wayland", Desktop: "plasma", Class: "user", Active: true}}
+	s.comm[301], s.parent[301] = "kwin_wayland", 300
+	s.socket(filepath.Join(s.x11, "X0"), 300)
+	auth := filepath.Join(s.run, "xauth_SKsTOz")
+	if err := os.WriteFile(auth, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.comm[302], s.parent[302] = "Xwayland", 301
+	s.cmdline[302] = []string{"/usr/bin/Xwayland", ":0", "-auth", auth, "-listenfd", "55", "-rootless"}
+	// As logind reports a real Plasma 6 session.
+	s.logind = []logindSession{{Path: "/org/freedesktop/login1/session/c2", Type: "wayland", Display: ":0", Desktop: "plasmawayland", Class: "user", Active: true, Primary: true}}
 	refreshLinuxSession()
+	if os.Getenv("DISPLAY") != ":0" || os.Getenv("XAUTHORITY") != auth {
+		t.Fatalf("DISPLAY %q, XAUTHORITY %q", os.Getenv("DISPLAY"), os.Getenv("XAUTHORITY"))
+	}
 	if os.Getenv("WAYLAND_DISPLAY") != "wayland-0" || !kdeWaylandSession() {
 		t.Fatalf("WAYLAND_DISPLAY %q, XDG_CURRENT_DESKTOP %q", os.Getenv("WAYLAND_DISPLAY"), os.Getenv("XDG_CURRENT_DESKTOP"))
 	}
@@ -209,6 +245,29 @@ func TestSessionProbeLeavesTheEnvironmentWhenItCannotTell(t *testing.T) {
 	refreshLinuxSession()
 	if os.Getenv("WAYLAND_DISPLAY") != "wayland-5" || os.Getenv("DISPLAY") != ":3" {
 		t.Fatalf("WAYLAND_DISPLAY %q, DISPLAY %q", os.Getenv("WAYLAND_DISPLAY"), os.Getenv("DISPLAY"))
+	}
+}
+
+func TestSessionProbeTakesTheOnlyCompositorOfAnUnknownDesktop(t *testing.T) {
+	s := newFakeSystem(t)
+	s.compositor(500, "my-own-wm", "wayland-1")
+	s.compositor(501, "weston", "wayland-2")
+	s.nested[501] = true
+	s.logind = []logindSession{{Path: "/s/1", Type: "wayland", Desktop: "my-own-session", Class: "user", Active: true}}
+	refreshLinuxSession()
+	if os.Getenv("WAYLAND_DISPLAY") != "wayland-1" || os.Getenv("XDG_SESSION_TYPE") != "wayland" {
+		t.Fatalf("WAYLAND_DISPLAY %q", os.Getenv("WAYLAND_DISPLAY"))
+	}
+}
+
+func TestSessionDesktopNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"plasmawayland": "KDE", "plasma": "KDE", "plasmax11": "KDE", "gnome-xorg": "GNOME", "ubuntu-wayland": "GNOME",
+		"hyprland-uwsm": "Hyprland", "Hyprland": "Hyprland", "cinnamon-wayland": "X-Cinnamon", "mango": "mango", "": "", "weird": "",
+	} {
+		if got := sessionDesktop(name); got != want {
+			t.Errorf("sessionDesktop(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 
