@@ -193,7 +193,10 @@ func checkHostACE(exe string, hdr *windows.ACE_HEADER, ace unsafe.Pointer) error
 	}
 	mask := *(*windows.ACCESS_MASK)(unsafe.Add(ace, unsafe.Sizeof(windows.ACE_HEADER{})))
 	switch hdr.AceType {
-	case windows.ACCESS_ALLOWED_ACE_TYPE, windows.ACCESS_DENIED_ACE_TYPE:
+	case windows.ACCESS_DENIED_ACE_TYPE, aceTypeAccessDeniedObject:
+		// A deny ACE only takes access away, whoever its trustee is.
+		return nil
+	case windows.ACCESS_ALLOWED_ACE_TYPE:
 		if uintptr(hdr.AceSize) < unsafe.Sizeof(windows.ACE_HEADER{})+4+8 {
 			return fmt.Errorf("%s carries a malformed ACE of type %d", exe, hdr.AceType)
 		}
@@ -203,7 +206,7 @@ func checkHostACE(exe string, hdr *windows.ACE_HEADER, ace unsafe.Pointer) error
 				return fmt.Errorf("%s grants write access through ACE type %d to %s", exe, hdr.AceType, sid.String())
 			}
 		}
-	case aceTypeAccessAllowedObject, aceTypeAccessDeniedObject:
+	case aceTypeAccessAllowedObject:
 		// An object ACE carries a mask plus two GUIDs before its SID; a
 		// write grant there is foreign without decoding which.
 		if mask&hostWriteMask != 0 {

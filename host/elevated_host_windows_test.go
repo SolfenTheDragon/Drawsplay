@@ -146,6 +146,12 @@ func TestVerifyInstalledHostExeDACL(t *testing.T) {
 			aclEntry{aceType: windows.ACCESS_ALLOWED_ACE_TYPE, mask: windows.FILE_WRITE_DATA, sid: "S-1-5-32-545"}),
 			onFile:  true,
 			wantErr: "grants write access through ACE type 0 to S-1-5-32-545"},
+		// Deny ACEs come first, in canonical order.
+		{name: "foreign deny write", entries: append([]aclEntry{
+			{aceType: windows.ACCESS_DENIED_ACE_TYPE, mask: windows.FILE_WRITE_DATA, sid: "S-1-5-32-545"}}, clean...),
+			onFile: true},
+		{name: "object ace deny write", entries: append(append([]aclEntry{}, clean...),
+			aclEntry{aceType: aceTypeAccessDeniedObject, mask: fullControl, sid: "S-1-5-32-545"})},
 		{name: "object ace write", entries: append(append([]aclEntry{}, clean...),
 			aclEntry{aceType: aceTypeAccessAllowedObject, mask: fullControl, sid: "S-1-5-32-544"}),
 			wantErr: "grants write access through object ACE type 5"},
