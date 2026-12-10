@@ -75,7 +75,7 @@ func newVirtualDisplay(opts videoOptions) (virtualDisplay, error) {
 		return nil, errors.New("no Mutter ScreenCast API and no X11 DISPLAY; cannot capture")
 	}
 	if currentLinuxSessionBackend() == "wayland" {
-		advice := "log into an X11 session, or GNOME, KDE Plasma, sway or Hyprland, for an extended display (see README)"
+		advice := "log into an X11 session, or GNOME, KDE Plasma, sway, Hyprland or mango, for an extended display (see README)"
 		switch {
 		case isCinnamonDesktop():
 			advice = "Cinnamon's Wayland session cannot make virtual displays; log into Cinnamon's X11 session for an extended display (see README)"
@@ -105,6 +105,9 @@ func detectWlExtBackend() wlExtBackend {
 		if dir, err := hyprSocketDir(); err == nil {
 			return hyprBackend{dir: dir}
 		}
+	}
+	if sock := mangoSocket(); sock != "" {
+		return mangoBackend{sock: sock}
 	}
 	for _, d := range strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":") {
 		if strings.EqualFold(d, "KDE") {

@@ -121,7 +121,7 @@ func (c *wlConn) handleDisplay(op uint16, m *wlMessage) {
 	case 1: // delete_id
 		id := m.Uint()
 		c.mu.Lock()
-		if _, ok := c.handlers[id]; ok && id != 1 {
+		if _, ok := c.handlers[id]; ok && id != 1 && id < wlServerIDBase {
 			delete(c.handlers, id)
 			c.free = append(c.free, id)
 		}
@@ -144,6 +144,31 @@ func (c *wlConn) newID(h wlHandler) uint32 {
 	}
 	c.handlers[id] = h
 	return id
+}
+
+// adopt routes the events of an object the compositor created (a new_id
+// event argument) to h. It runs on the reader goroutine, inside the handler
+// of the event that announced the object, so h is in place for its first
+// event.
+func (c *wlConn) adopt(id uint32, h wlHandler) {
+	if id < wlServerIDBase {
+		return
+	}
+	c.mu.Lock()
+	c.handlers[id] = h
+	c.mu.Unlock()
+}
+
+// forget drops a compositor-created object the client released: the
+// compositor never deletes such an id, and does not reuse it while the
+// client holds it.
+func (c *wlConn) forget(id uint32) {
+	if id < wlServerIDBase {
+		return
+	}
+	c.mu.Lock()
+	delete(c.handlers, id)
+	c.mu.Unlock()
 }
 
 // destroy sends id's destructor request; the object's later events are

@@ -3,10 +3,10 @@
 package main
 
 // Extended display on Wayland compositors other than GNOME: KDE Plasma
-// (KWin, kwin_extend_linux.go), sway (sway_extend_linux.go) and Hyprland
-// (hypr_extend_linux.go). Each backend creates a virtual output through the
-// compositor's own interface, maps the Drawsplay Pen onto it and names the
-// stream to capture; this file gives them the X11 extended display's
+// (KWin, kwin_extend_linux.go), sway (sway_extend_linux.go), Hyprland
+// (hypr_extend_linux.go) and mango (mango_extend_linux.go). Each backend
+// creates a virtual output through the compositor's own interface, maps the
+// Drawsplay Pen onto it and names the stream to capture; this file gives them the X11 extended display's
 // behaviour (x11_extend_linux.go):
 //
 //   - the output appears next to the other displays at the configured

@@ -58,7 +58,7 @@ func platformDependencyWarnings() map[string]string {
 // output the host can create gives the tablet. desktop is
 // XDG_CURRENT_DESKTOP.
 func waylandDesktopWarning(desktop string) string {
-	name, session := "This Wayland desktop", "an X11 session (or GNOME, KDE Plasma, sway or Hyprland)"
+	name, session := "This Wayland desktop", "an X11 session (or GNOME, KDE Plasma, sway, Hyprland or mango)"
 	for _, d := range strings.Split(desktop, ":") {
 		if strings.Contains(strings.ToLower(d), "cinnamon") {
 			name, session = "Cinnamon on Wayland", "the Cinnamon (X11) session"

@@ -28,6 +28,7 @@ type fakeWl struct {
 	objects  map[uint32]string // live client objects by id
 	versions map[uint32]uint32
 	maxID    uint32
+	serverID uint32 // the last id of an object the fake created
 	// handlers serve requests by interface; onBind runs after a bind.
 	handlers map[string]fakeWlHandler
 	onBind   map[string]func(f *fakeWl, global, id, version uint32)
@@ -133,6 +134,28 @@ func (f *fakeWl) newObject(id uint32, iface string) {
 	}
 	f.objects[id] = iface
 	f.maxID = max(f.maxID, id)
+}
+
+// serverObject creates an object on the compositor's side (for a new_id
+// event argument) and returns its id.
+func (f *fakeWl) serverObject(iface string, version uint32) uint32 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.serverID == 0 {
+		f.serverID = wlServerIDBase - 1
+	}
+	f.serverID++
+	f.objects[f.serverID] = iface
+	f.versions[f.serverID] = version
+	return f.serverID
+}
+
+// forgetObject drops an object without a delete_id, as libwayland-server
+// does for one it created.
+func (f *fakeWl) forgetObject(id uint32) {
+	f.mu.Lock()
+	delete(f.objects, id)
+	f.mu.Unlock()
 }
 
 // deleteObject destroys a client object and tells the client its id is free.

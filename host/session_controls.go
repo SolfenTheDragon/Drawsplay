@@ -118,7 +118,7 @@ func currentSetupChecklist(cfg settings) setupChecklist {
 				Label:  "Wayland virtual display",
 				OK:     !containsWarning(warnings, "XWayland"),
 				Detail: warningDetail(warnings, "XWayland", "Ready ("+waylandVirtualDisplayName()+")"),
-				Action: "Extending the desktop under Wayland needs GNOME, KDE Plasma, sway or Hyprland. Log into one of them, or into an X11 session (such as Cinnamon) and load vkms.",
+				Action: "Extending the desktop under Wayland needs GNOME, KDE Plasma, sway, Hyprland or mango. Log into one of them, or into an X11 session (such as Cinnamon) and load vkms.",
 			})
 		}
 		if containsWarning(warnings, "gstreamer") || containsWarning(warnings, "pipewire") {
