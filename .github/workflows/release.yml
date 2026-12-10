@@ -474,9 +474,10 @@ jobs:
           printf '%s' "$RELEASE_SIGNING_KEY" > "$key"
           # Both files share the release key; the host verifies each against
           # the same embedded public key.
-          for file in SHA256SUMS.txt ffmpeg-manifest.json; do
-            openssl pkeyutl -sign -inkey "$key" -rawin -in "$file" -out "$file.sig"
-          done
+          # The names the host fetches: SHA256SUMS.sig (not .txt.sig) and
+          # ffmpeg-manifest.json.sig.
+          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS.txt -out SHA256SUMS.sig
+          openssl pkeyutl -sign -inkey "$key" -rawin -in ffmpeg-manifest.json -out ffmpeg-manifest.json.sig
 
       - name: Generate release patch notes
         env:
@@ -533,6 +534,8 @@ jobs:
           tag_name: ${{ needs.resolve-tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           body_path: release/PATCH_NOTES.md
+          # A missing file fails the release instead of publishing without it.
+          fail_on_unmatched_files: true
           files: |
             release/DrawSplay-windows-${{ needs.resolve-tag.outputs.tag }}.zip
             release/DrawSplay-linux-${{ needs.resolve-tag.outputs.tag }}.tar.gz
