@@ -371,7 +371,91 @@ jobs:
             "DrawSplayDesktop-linux-x86_64-${RELEASE_TAG}.tar.gz" \
             DrawSplay.APK > SHA256SUMS.txt
 
-      - name: Sign release checksums
+      - name: Generate ffmpeg manifest
+        working-directory: release
+        # ffmpeg-manifest.json names the ffmpeg archives this release
+        # approves; the host downloads and verifies it instead of querying
+        # the publishers' APIs live (host/ffmpeg_manifest.go). Same regexes
+        # and preference order the host used when it queried directly.
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+          from pathlib import Path
+
+          GYAN_API = "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest"
+          BTBN_API = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest"
+          GYAN_ASSET = re.compile(r"^ffmpeg-(\d+(?:\.\d+)*)-essentials_build\.zip$")
+          BTBN_ASSET = re.compile(r"^ffmpeg-n(\d+(?:\.\d+)*)-latest-(win64|winarm64)-gpl-(\d+(?:\.\d+)*)\.zip$")
+
+          def get_release(url):
+              req = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return json.load(resp)
+
+          def digest_of(asset):
+              digest = (asset.get("digest") or "").removeprefix("sha256:").lower()
+              if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                  return None
+              return digest
+
+          def entry(asset, version, source, digest):
+              return {"source": source, "version": version,
+                      "url": asset["browser_download_url"], "sha256": digest}
+
+          def version_key(v):
+              return tuple(int(p) for p in v.split("."))
+
+          ffmpeg = {}
+          try:
+              for asset in get_release(GYAN_API)["assets"]:
+                  m = GYAN_ASSET.match(asset["name"])
+                  if m:
+                      digest = digest_of(asset)
+                      if digest is None:
+                          print(f"::warning::{asset['name']} has no usable digest; skipped")
+                      else:
+                          ffmpeg.setdefault("amd64", []).append(
+                              entry(asset, m[1], "gyan.dev essentials", digest))
+                      break
+          except Exception as err:
+              print(f"::warning::gyan.dev lookup failed: {err}")
+          try:
+              best = {}
+              for asset in get_release(BTBN_API)["assets"]:
+                  m = BTBN_ASSET.match(asset["name"])
+                  if not m:
+                      continue
+                  # Pick the newest build that carries a digest, so one
+                  # digest-less asset cannot drop an architecture.
+                  digest = digest_of(asset)
+                  if digest is None:
+                      print(f"::warning::{asset['name']} has no usable digest; skipped")
+                      continue
+                  arch = "amd64" if m[2] == "win64" else "arm64"
+                  current = best.get(arch)
+                  if current is None or version_key(m[1]) > version_key(current[0]):
+                      best[arch] = (m[1], m[2], asset, digest)
+              for arch, (version, platform, asset, digest) in best.items():
+                  ffmpeg.setdefault(arch, []).append(entry(asset, version, "BtbN " + platform, digest))
+          except Exception as err:
+              print(f"::warning::BtbN lookup failed: {err}")
+          for arch in ("amd64", "arm64"):
+              if not ffmpeg.get(arch):
+                  print(f"::warning::no ffmpeg build found for Windows {arch}")
+          if not ffmpeg:
+              raise SystemExit("no ffmpeg archives found for any architecture")
+          Path("ffmpeg-manifest.json").write_text(
+              json.dumps({"schema": 1, "ffmpeg": ffmpeg}, indent=2) + "\n")
+          PY
+
+      - name: Sign release checksums and ffmpeg manifest
         working-directory: release
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.DRAWSPLAY_RELEASE_SIGNING_KEY }}
@@ -384,7 +468,11 @@ jobs:
           key="$(mktemp)"
           trap 'rm -f "$key"' EXIT
           printf '%s' "$RELEASE_SIGNING_KEY" > "$key"
-          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS.txt -out SHA256SUMS.sig
+          # Both files share the release key; the host verifies each against
+          # the same embedded public key.
+          for file in SHA256SUMS.txt ffmpeg-manifest.json; do
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$file" -out "$file.sig"
+          done
 
       - name: Generate release patch notes
         env:
@@ -449,3 +537,5 @@ jobs:
             release/DrawSplay.APK
             release/SHA256SUMS.txt
             release/SHA256SUMS.sig
+            release/ffmpeg-manifest.json
+            release/ffmpeg-manifest.json.sig

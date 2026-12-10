@@ -5,8 +5,6 @@ package main
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,30 +13,23 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
 
-// ffmpeg is the only tool DrawSplay downloads. It always installs the newest
-// release published for the machine's native architecture, verified against
-// the SHA-256 the publisher's GitHub release reports for the archive:
-//
-//   - x64: gyan.dev "essentials" build (GyanD/codexffmpeg), falling back to
-//     the newest BtbN stable win64 build;
-//   - ARM64: the newest BtbN stable winarm64 build.
+// ffmpeg is the only tool DrawSplay downloads. The latest DrawSplay release
+// publishes ffmpeg-manifest.json (see ffmpeg_manifest.go): the gyan.dev and
+// BtbN archives the release approves, per Windows architecture, with the
+// SHA-256 each archive is checked against after download. The host never
+// queries the publishers' APIs itself — a release without a manifest is an
+// error, and the user puts ffmpeg on PATH or updates DrawSplay.
 //
 // adb is never downloaded: the adb tunnel is opt-in and users who enable it
 // install platform-tools themselves.
-const (
-	gyanLatestReleaseAPI = "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest"
-	btbnLatestReleaseAPI = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest"
-	runtimeManifestName  = "drawsplay-runtime.json"
-)
+const runtimeManifestName = "drawsplay-runtime.json"
 
 // legacyRuntimeHashes verifies runtimes installed by releases that pinned
 // ffmpeg 8.0.1 and predate the install manifest.
@@ -46,13 +37,6 @@ var legacyRuntimeHashes = map[string]map[string]string{
 	"ffmpeg": {
 		"ffmpeg.exe": "5af82a0d4fe2b9eae211b967332ea97edfc51c6b328ca35b827e73eac560dc0d",
 	},
-}
-
-type runtimeArchive struct {
-	Version string
-	URL     string
-	SHA256  string
-	Source  string
 }
 
 // runtimeManifest records what was installed and the SHA-256 of every
@@ -65,9 +49,9 @@ type runtimeManifest struct {
 	Files   map[string]string `json:"files"`
 }
 
-// installBundledTool downloads the newest ffmpeg next to the host
-// executable. It is only used when the user left the default bare tool name
-// in settings and no existing tool was found.
+// installBundledTool downloads the ffmpeg the release manifest approves
+// next to the host executable. It is only used when the user left the
+// default bare tool name in settings and no existing tool was found.
 func installBundledTool(tool string) (string, error) {
 	if tool != "ffmpeg" {
 		// Not auto-installed; resolveTool falls back to the configured name.
@@ -88,8 +72,8 @@ func installBundledTool(tool string) (string, error) {
 	return exe, nil
 }
 
-// installFFmpeg installs the newest compatible ffmpeg release into destDir,
-// replacing any previous runtime only once the new one is complete.
+// installFFmpeg installs a manifest-approved ffmpeg into destDir, replacing
+// any previous runtime only once the new one is complete.
 func installFFmpeg(destDir string) error {
 	if err := requireSupportedWindows(); err != nil {
 		return err
@@ -136,119 +120,20 @@ func windowsNativeArch() string {
 	return runtime.GOARCH
 }
 
-// latestFFmpegArchives lists the newest ffmpeg builds for arch in
-// preference order. A source that cannot be reached is skipped.
+// latestFFmpegArchives lists the ffmpeg builds the latest DrawSplay release
+// approves for arch, in preference order. The list comes from the release's
+// signed ffmpeg manifest: a release without one is an error, never a reason
+// to query the publishers' APIs live, or stripping the release assets would
+// silently downgrade the host to an unsigned path.
 func latestFFmpegArchives(arch string) ([]runtimeArchive, error) {
-	type source struct {
-		name   string
-		api    string
-		choose func(githubRelease) (runtimeArchive, error)
-	}
-	var sources []source
-	switch arch {
-	case "amd64":
-		sources = []source{
-			{"gyan.dev essentials", gyanLatestReleaseAPI, selectGyanEssentials},
-			{"BtbN win64", btbnLatestReleaseAPI, func(r githubRelease) (runtimeArchive, error) { return selectBtbNStable(r, "amd64") }},
-		}
-	case "arm64":
-		sources = []source{
-			{"BtbN winarm64", btbnLatestReleaseAPI, func(r githubRelease) (runtimeArchive, error) { return selectBtbNStable(r, "arm64") }},
-		}
-	default:
+	if arch != "amd64" && arch != "arm64" {
 		return nil, fmt.Errorf("no ffmpeg build is published for Windows %s; install ffmpeg yourself and put it on PATH", arch)
 	}
-	var found []runtimeArchive
-	var errs []error
-	for _, s := range sources {
-		rel, err := fetchGitHubRelease(context.Background(), s.api)
-		if err == nil {
-			var archive runtimeArchive
-			if archive, err = s.choose(rel); err == nil {
-				archive.Source = s.name
-				found = append(found, archive)
-				continue
-			}
-		}
-		log.Printf("ffmpeg source %s unavailable: %v", s.name, err)
-		errs = append(errs, fmt.Errorf("%s: %w", s.name, err))
+	manifest, err := fetchFFmpegManifest(context.Background(), releaseChecksumsPublicKeyHex)
+	if err != nil {
+		return nil, err
 	}
-	if len(found) == 0 {
-		return nil, fmt.Errorf("no ffmpeg release found: %w", errors.Join(errs...))
-	}
-	return found, nil
-}
-
-var gyanEssentialsAsset = regexp.MustCompile(`^ffmpeg-(\d+(?:\.\d+)*)-essentials_build\.zip$`)
-
-// selectGyanEssentials picks the essentials zip from gyan's latest release.
-func selectGyanEssentials(rel githubRelease) (runtimeArchive, error) {
-	for _, a := range rel.Assets {
-		m := gyanEssentialsAsset.FindStringSubmatch(a.Name)
-		if m == nil {
-			continue
-		}
-		return archiveFromAsset(a, m[1])
-	}
-	return runtimeArchive{}, fmt.Errorf("release %s has no essentials zip", rel.Tag)
-}
-
-var btbnStableAsset = regexp.MustCompile(`^ffmpeg-n(\d+(?:\.\d+)*)-latest-(win64|winarm64)-gpl-(\d+(?:\.\d+)*)\.zip$`)
-
-// selectBtbNStable picks the newest stable-branch (nX.Y, not master) GPL
-// build for arch from BtbN's rolling "latest" release.
-func selectBtbNStable(rel githubRelease, arch string) (runtimeArchive, error) {
-	platform := map[string]string{"amd64": "win64", "arm64": "winarm64"}[arch]
-	var best githubAsset
-	bestVersion := ""
-	for _, a := range rel.Assets {
-		m := btbnStableAsset.FindStringSubmatch(a.Name)
-		if m == nil || m[2] != platform {
-			continue
-		}
-		if bestVersion == "" || compareVersions(m[1], bestVersion) > 0 {
-			best, bestVersion = a, m[1]
-		}
-	}
-	if bestVersion == "" {
-		return runtimeArchive{}, fmt.Errorf("release %s has no stable %s GPL build", rel.Tag, platform)
-	}
-	return archiveFromAsset(best, bestVersion)
-}
-
-func archiveFromAsset(a githubAsset, version string) (runtimeArchive, error) {
-	digest, ok := strings.CutPrefix(strings.ToLower(a.Digest), "sha256:")
-	if !ok || len(digest) != sha256.Size*2 {
-		return runtimeArchive{}, fmt.Errorf("%s has no SHA-256 digest to verify against", a.Name)
-	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return runtimeArchive{}, fmt.Errorf("%s has an invalid SHA-256 digest", a.Name)
-	}
-	if !strings.HasPrefix(a.URL, "https://github.com/") {
-		return runtimeArchive{}, fmt.Errorf("%s has an unexpected download URL %q", a.Name, a.URL)
-	}
-	return runtimeArchive{Version: version, URL: a.URL, SHA256: digest}, nil
-}
-
-// compareVersions compares dotted numeric versions ("9.0" < "9.0.2" < "10").
-func compareVersions(a, b string) int {
-	as, bs := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < max(len(as), len(bs)); i++ {
-		var x, y int
-		if i < len(as) {
-			x, _ = strconv.Atoi(as[i])
-		}
-		if i < len(bs) {
-			y, _ = strconv.Atoi(bs[i])
-		}
-		if x != y {
-			if x < y {
-				return -1
-			}
-			return 1
-		}
-	}
-	return 0
+	return manifest.archivesFor(arch)
 }
 
 // installRuntimeArchive downloads, verifies and extracts the archive's bin/

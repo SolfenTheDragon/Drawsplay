@@ -250,6 +250,14 @@ openssl pkeyutl -sign -inkey release-signing-key.pem -rawin \
   -in SHA256SUMS.txt -out SHA256SUMS.sig
 ```
 
+The same key also signs `ffmpeg-manifest.json` (with its
+`ffmpeg-manifest.json.sig`): the list of ffmpeg archives a release approves,
+which the host downloads and verifies instead of querying the gyan.dev and
+BtbN APIs when it auto-installs ffmpeg (`host/ffmpeg_manifest.go`). The
+workflow builds the manifest from both publishers' latest releases; a
+publisher lookup failure is a warning, but a release where neither publishes
+a usable archive fails the job rather than shipping a manifest-less release.
+
 Because Windows releases are not Authenticode-signed, this key alone decides
 which Windows and Android updates installed copies accept. The `publish-release`
 job runs in the GitHub environment `release`; protect the key there:
