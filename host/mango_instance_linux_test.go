@@ -28,15 +28,15 @@ func mangoInstances(t *testing.T, mangos []int, wayland map[string]int, nested m
 		serveUnix(t, p, func(c net.Conn) { c.Close() })
 		peers[p] = pid
 	}
-	prevPeer, prevNested := mangoPeerPID, mangoNested
-	mangoPeerPID = func(path string) (int, error) {
+	prevPeer, prevNested := socketPeerPID, processNested
+	socketPeerPID = func(path string) (int, error) {
 		if pid, ok := peers[path]; ok {
 			return pid, nil
 		}
 		return 0, os.ErrNotExist
 	}
-	mangoNested = func(pid int) bool { return nested[pid] }
-	t.Cleanup(func() { mangoPeerPID, mangoNested = prevPeer, prevNested })
+	processNested = func(pid int) bool { return nested[pid] }
+	t.Cleanup(func() { socketPeerPID, processNested = prevPeer, prevNested })
 	return dir
 }
 

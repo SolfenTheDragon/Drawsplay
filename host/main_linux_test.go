@@ -17,6 +17,10 @@ func init() {
 	edidParamDirectWrite = func(string, []byte) error {
 		return errors.New("writing drm.edid_firmware is disabled in tests")
 	}
+	// Nor find the developer's own desktop session: it would rewrite the
+	// tests' environment (session_probe_linux.go).
+	logindUserSessions = func() ([]logindSession, error) { return nil, errors.New("no logind in tests") }
+	x11SocketDir = "/nonexistent/drawsplay-test-x11-unix"
 	// Pipelines keep their usual shape unless a test says otherwise.
 	vaUploadProbeFn = func() bool { return false }
 	vaUploadCopyNeeded = func() bool { return false }

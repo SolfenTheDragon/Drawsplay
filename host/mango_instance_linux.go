@@ -39,14 +39,9 @@ import (
 
 const mangoProbeTimeout = time.Second
 
-// Test hooks.
-var (
-	// mangoPeerPID is the pid of the process listening on a unix socket.
-	mangoPeerPID = unixListenerPID
-	// mangoNested reports whether mango process pid runs inside another
-	// graphical session.
-	mangoNested = procNestedInSession
-)
+// processNested reports whether process pid runs inside another graphical
+// session (a test hook).
+var processNested = procNestedInSession
 
 var mangoFound struct {
 	mu   sync.Mutex
@@ -108,7 +103,7 @@ func findMango(dir, waylandDisplay string) (inst mangoInstance, wayland string, 
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dir, path)
 		}
-		if pid, err := mangoPeerPID(path); err == nil {
+		if pid, err := socketPeerPID(path); err == nil {
 			for _, m := range live {
 				if m.pid == pid {
 					return m, "", nil
@@ -122,7 +117,7 @@ func findMango(dir, waylandDisplay string) (inst mangoInstance, wayland string, 
 	if len(pick) > 1 {
 		var top []mangoInstance
 		for _, m := range live {
-			if !mangoNested(m.pid) {
+			if !processNested(m.pid) {
 				top = append(top, m)
 			}
 		}
@@ -185,7 +180,7 @@ func mangoWaylandSocket(dir string, pid int) string {
 		if strings.HasSuffix(p, ".lock") || !ownSocket(p) {
 			continue
 		}
-		if got, err := mangoPeerPID(p); err == nil && got == pid {
+		if got, err := socketPeerPID(p); err == nil && got == pid {
 			return filepath.Base(p)
 		}
 	}

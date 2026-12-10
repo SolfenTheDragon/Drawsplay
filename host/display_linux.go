@@ -25,7 +25,8 @@ import (
 )
 
 // newVirtualDisplay creates the session display: a virtual output of the
-// compositor on Wayland (GNOME, KDE Plasma, sway, Hyprland), a virtual RandR
+// compositor on Wayland (GNOME, KDE Plasma, sway, Hyprland, mango; the
+// session is found anew each time, see session_probe_linux.go), a virtual RandR
 // output on X11, otherwise an x11grab mirror of the X screen.
 //
 // The Mutter path is only taken when the GStreamer PipeWire consumer tooling
@@ -34,6 +35,7 @@ import (
 // ("all capture pipelines failed"). Skipping it up front makes the fallback
 // deterministic and the reason observable in the log.
 func newVirtualDisplay(opts videoOptions) (virtualDisplay, error) {
+	refreshLinuxSession()
 	if currentLinuxSessionBackend() == "x11" {
 		display := os.Getenv("DISPLAY")
 		if display == "" {

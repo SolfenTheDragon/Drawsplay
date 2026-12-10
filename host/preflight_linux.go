@@ -16,6 +16,7 @@ func x11SessionActive() bool { return currentLinuxSessionBackend() == "x11" }
 func waylandSessionActive() bool { return currentLinuxSessionBackend() == "wayland" }
 
 func platformDependencyWarnings() map[string]string {
+	refreshLinuxSession()
 	warnings := make(map[string]string)
 	// The GStreamer tooling records the GNOME and KDE Plasma virtual
 	// outputs; ffmpeg records sway's and Hyprland's.
