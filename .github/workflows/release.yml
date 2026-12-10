@@ -373,6 +373,10 @@ jobs:
 
       - name: Generate ffmpeg manifest
         working-directory: release
+        env:
+          # Read-only queries of public releases; the job's token avoids the
+          # anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
         # ffmpeg-manifest.json names the ffmpeg archives this release
         # approves; the host downloads and verifies it instead of querying
         # the publishers' APIs live (host/ffmpeg_manifest.go). Same regexes
