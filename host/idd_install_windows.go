@@ -148,6 +148,18 @@ func runDriverInstallAdminMode(run bool) bool {
 	if !run {
 		return false
 	}
+	// UAC elevates this from the running host's executable, which is the
+	// installed copy: require it, so a swapped or foreign image cannot
+	// install a driver package with administrator rights.
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("Elevated driver install: resolve host executable: %v", err)
+		return true
+	}
+	if err := verifyElevatedHostInstall(exe, true); err != nil {
+		log.Printf("Elevated driver install self-check: %v", err)
+		return true
+	}
 	result := installWindowsDisplayDriver()
 	log.Printf("Elevated virtual display driver install: %s", result.status)
 	return true

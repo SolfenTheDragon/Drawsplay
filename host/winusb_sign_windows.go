@@ -226,7 +226,22 @@ func attachedWinUSBExtras() [][2]uint16 {
 // runWinUSBBindMode is the elevated `-winusb-bind-attached` entry point (run
 // by the installed scheduled task, or via UAC for a portable host).
 func runWinUSBBindMode() int {
-	err := installSignedWinUSBPackage(attachedWinUSBExtras())
+	// The scheduled task names the installed copy, so require exactly that:
+	// a foreign image must not bind a driver with administrator rights. A
+	// portable host's UAC launch runs from outside the install folder and
+	// fails this check; the portable user is pointed at -install.
+	var err error
+	if exe, exeErr := os.Executable(); exeErr != nil {
+		err = fmt.Errorf("resolve host executable: %w", exeErr)
+	} else {
+		err = verifyElevatedHostInstall(exe, true)
+	}
+	if err != nil {
+		writeHelperTaskResult(winusbBindResultName, err)
+		log.Printf("WinUSB driver setup self-check failed: %v", err)
+		return 1
+	}
+	err = installSignedWinUSBPackage(attachedWinUSBExtras())
 	writeHelperTaskResult(winusbBindResultName, err)
 	if err != nil {
 		log.Printf("WinUSB driver setup failed: %v", err)

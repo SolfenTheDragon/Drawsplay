@@ -364,6 +364,12 @@ func runInstallElevated(resultPath string, skipVDD bool) int {
 	if err != nil {
 		return fail("resolve installer executable: %v", err)
 	}
+	// UAC elevates this from the user's own launcher: a first install may
+	// legitimately run from anywhere, but a file that already lives in the
+	// install directory must be the sound installed copy.
+	if err := verifyElevatedHostInstall(src, false); err != nil {
+		return fail("elevated install self-check: %v", err)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fail("create %s: %v", dir, err)
 	}
@@ -843,10 +849,22 @@ func runUninstall(exe string, o installerOptions) int {
 func runUninstallElevated(resultPath string, req uninstallRequest) int {
 	var res uninstallResult
 	dir := defaultInstallDir()
+	// UAC elevates this from the installed copy (or a portable exe): verify
+	// the launcher before it deletes anything.
+	self, exeErr := os.Executable()
+	if exeErr != nil {
+		res.Errors = append(res.Errors, fmt.Sprintf("resolve uninstall executable: %v", exeErr))
+	} else if err := verifyElevatedHostInstall(self, false); err != nil {
+		res.Errors = append(res.Errors, fmt.Sprintf("uninstall self-check: %v", err))
+	}
+	if len(res.Errors) > 0 {
+		_ = writeElevatedResult(resultPath, res)
+		return 1
+	}
 	stopProcessesInDir(dir)
 	// Started from the installed copy: move it out of the folder (a running image can be renamed)
 	// into a protected staging folder, so the folder can be deleted; the copy is deleted on exit.
-	if self, err := os.Executable(); err == nil && pathWithin(self, dir) {
+	if exeErr == nil && pathWithin(self, dir) {
 		if stage, err := protectedStageDir("DrawSplay-uninstall-"); err == nil {
 			moved := filepath.Join(stage, filepath.Base(self))
 			if err := os.Rename(self, moved); err == nil {
