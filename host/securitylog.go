@@ -107,12 +107,21 @@ func securityLogAppend(event string, detail map[string]any) {
 		throttledLog("security-log", "Security event %q was not recorded: %v", event, err)
 		return
 	}
-	defer f.Close()
-	if _, err := f.Write(line); err != nil {
+	_, err = f.Write(line)
+	var size int64
+	if info, statErr := f.Stat(); statErr == nil {
+		size = info.Size()
+	}
+	// Close before rotating: Windows refuses to rename over a file that is
+	// still open, so rotating under the append handle never happens there.
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		throttledLog("security-log", "Security event %q was not recorded: %v", event, err)
 		return
 	}
-	if info, err := f.Stat(); err == nil && info.Size() > securityLogMaxBytes {
+	if size > securityLogMaxBytes {
 		rotateSecurityLog(path)
 	}
 }

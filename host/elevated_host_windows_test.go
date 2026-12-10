@@ -112,7 +112,10 @@ func buildTestACL(t *testing.T, entries []aclEntry) *windows.ACL {
 func setTestDACL(t *testing.T, path string, entries []aclEntry) {
 	t.Helper()
 	acl := buildTestACL(t, entries)
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+	// Protected: without it Windows merges in the ACEs the temp directory
+	// passes down, and those grant the running user write access.
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -129,14 +132,19 @@ func TestVerifyInstalledHostExeDACL(t *testing.T) {
 		// Inherit-only on a leaf file propagates to nothing: skipped.
 		{aceType: windows.ACCESS_ALLOWED_ACE_TYPE, flags: aceFlagsInheritOnly, mask: fullControl, sid: "S-1-3-0"},
 	}
+	// onFile cases also run end to end through a real file's security
+	// descriptor. Windows refuses to set object ACEs and unknown ACE types on
+	// a file, so those cases exercise the DACL walk alone.
 	tests := []struct {
 		name    string
 		entries []aclEntry
+		onFile  bool
 		wantErr string
 	}{
-		{name: "clean", entries: clean},
+		{name: "clean", entries: clean, onFile: true},
 		{name: "foreign write", entries: append(append([]aclEntry{}, clean...),
 			aclEntry{aceType: windows.ACCESS_ALLOWED_ACE_TYPE, mask: windows.FILE_WRITE_DATA, sid: "S-1-5-32-545"}),
+			onFile:  true,
 			wantErr: "grants write access through ACE type 0 to S-1-5-32-545"},
 		{name: "object ace write", entries: append(append([]aclEntry{}, clean...),
 			aclEntry{aceType: aceTypeAccessAllowedObject, mask: fullControl, sid: "S-1-5-32-544"}),
@@ -145,20 +153,27 @@ func TestVerifyInstalledHostExeDACL(t *testing.T) {
 			aclEntry{aceType: 7, mask: readExecute, sid: "S-1-5-32-545"}),
 			wantErr: "unknown ACE type 7"},
 	}
+	check := func(t *testing.T, wantErr string, err error) {
+		t.Helper()
+		switch {
+		case wantErr == "" && err != nil:
+			t.Errorf("want no error, got %v", err)
+		case wantErr != "" && (err == nil || !strings.Contains(err.Error(), wantErr)):
+			t.Errorf("want %q, got %v", wantErr, err)
+		}
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			check(t, tt.wantErr, verifyHostDACL("host.exe", buildTestACL(t, tt.entries)))
+			if !tt.onFile {
+				return
+			}
 			file := filepath.Join(t.TempDir(), "host.exe")
 			if err := os.WriteFile(file, []byte("MZ"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			setTestDACL(t, file, tt.entries)
-			err := verifyInstalledHostExe(file)
-			switch {
-			case tt.wantErr == "" && err != nil:
-				t.Errorf("want no error, got %v", err)
-			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
-				t.Errorf("want %q, got %v", tt.wantErr, err)
-			}
+			check(t, tt.wantErr, verifyInstalledHostExe(file))
 		})
 	}
 }
