@@ -262,6 +262,10 @@ function formatPairCode(code) {
   return code && code.length === 8 ? code.slice(0, 4) + " " + code.slice(4) : code || "";
 }
 
+function fingerprintSuffix(fingerprint) {
+  return fingerprint ? " (fingerprint " + fingerprint + ")" : "";
+}
+
 function renderWifiPairing() {
   const card = $("wifi-pairing-card");
   const v = wifiView;
@@ -282,6 +286,7 @@ function renderWifiPairing() {
   show("wifi-pair-cancel", p.phase === "waiting");
   const idleLike = p.phase === "idle" || p.phase === "failed" || p.phase === "done";
   show("wifi-pair-start", idleLike);
+  show("wifi-revoke-btn", idleLike && !!v.paired);
   $("wifi-pair-start").textContent = v.paired ? "Pair another tablet" : "Show pairing code";
   if (p.phase === "waiting") {
     const left = Math.max(0, Math.round((p.expiresAtMs - Date.now()) / 1000));
@@ -293,9 +298,9 @@ function renderWifiPairing() {
   } else if (p.phase === "failed") {
     setText(text, p.error || "Pairing failed.");
   } else if (p.phase === "done") {
-    setText(text, "Paired with \"" + p.tablet + "\".");
+    setText(text, "Paired with \"" + p.tablet + "\"" + fingerprintSuffix(p.fingerprint || v.pairedFingerprint) + ".");
   } else if (v.paired) {
-    setText(text, "Paired with \"" + (v.pairedName || "tablet") + "\".");
+    setText(text, "Paired with \"" + (v.pairedName || "tablet") + "\"" + fingerprintSuffix(v.pairedFingerprint) + ".");
   } else {
     setText(text, "No tablet is paired yet.");
   }
@@ -341,6 +346,22 @@ async function wifiPairAction(action, body) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
+    });
+  } catch (e) {
+    $("wifi-pair-text").textContent = String(e.message || e);
+    return;
+  }
+  renderWifiPairing();
+}
+
+async function wifiRevoke() {
+  const name = (wifiView && wifiView.pairedName) || "this tablet";
+  if (!confirm("Forget \"" + name + "\"? Its saved Wi-Fi trust is removed from this computer: its sessions stop, and it can pair again with a new code.")) return;
+  try {
+    wifiView = await api("/api/wifi/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
     });
   } catch (e) {
     $("wifi-pair-text").textContent = String(e.message || e);
@@ -1888,4 +1909,5 @@ $("paired-wifi-interface").addEventListener("change", (e) => { wifiSelectedInter
 $("wifi-pair-cancel").addEventListener("click", () => wifiPairAction("cancel"));
 $("wifi-pair-approve").addEventListener("click", () => wifiPairAction("approve"));
 $("wifi-pair-deny").addEventListener("click", () => wifiPairAction("deny"));
+$("wifi-revoke-btn").addEventListener("click", wifiRevoke);
 setInterval(refreshDebugConsole, 1000);

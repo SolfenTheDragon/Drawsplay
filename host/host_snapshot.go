@@ -85,14 +85,15 @@ func currentHostStatus(cfg settings) hostStatus {
 }
 
 // hostDiagnostics is GET /api/diagnostics: the snapshot plus the settings,
-// the Go runtime and the captured log.
+// the Go runtime, the captured log and the tail of the security event log.
 type hostDiagnostics struct {
 	hostSnapshot
-	GeneratedAt string         `json:"generatedAt"`
-	Runtime     map[string]any `json:"runtime"`
-	Settings    settings       `json:"settings"`
-	LogCursor   int            `json:"logCursor"`
-	LogLines    []string       `json:"logLines"`
+	GeneratedAt    string          `json:"generatedAt"`
+	Runtime        map[string]any  `json:"runtime"`
+	Settings       settings        `json:"settings"`
+	LogCursor      int             `json:"logCursor"`
+	LogLines       []string        `json:"logLines"`
+	SecurityEvents []securityEvent `json:"securityEvents"`
 }
 
 func currentHostDiagnostics(cfg settings) hostDiagnostics {
@@ -106,8 +107,9 @@ func currentHostDiagnostics(cfg settings) hostDiagnostics {
 			"goArch":    runtime.GOARCH,
 			"cpus":      runtime.NumCPU(),
 		},
-		Settings:  cfg,
-		LogCursor: next,
-		LogLines:  lines,
+		Settings:       cfg,
+		LogCursor:      next,
+		LogLines:       lines,
+		SecurityEvents: readSecurityEventsTail(securityLogTailLimit),
 	}
 }

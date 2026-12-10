@@ -247,12 +247,14 @@ func (u *updater) startInstall(stop func()) error {
 	u.st.Error = ""
 	u.st.Downloaded, u.st.Total = 0, 0
 	rel := u.release
+	logSecurityEvent("update.install.started", map[string]any{"from": u.st.Current, "to": rel.Tag})
 	go func() {
 		err := u.install(rel, stop)
 		if err == nil {
 			return
 		}
 		log.Printf("Update to %s failed: %v", rel.Tag, err)
+		logSecurityEvent("update.install.failed", map[string]any{"to": rel.Tag, "error": err.Error()})
 		u.mu.Lock()
 		u.busy = false
 		// Back to "available" so the page can offer to try again.
@@ -334,6 +336,7 @@ func (u *updater) install(rel githubRelease, stop func()) error {
 	if err := writeUpdatePending(updatePending{From: from, To: rel.Tag, At: time.Now().UTC(), Warnings: res.warnings}); err != nil {
 		log.Printf("Record pending update: %v", err)
 	}
+	logSecurityEvent("update.install.installed", map[string]any{"from": from, "to": rel.Tag})
 
 	u.mu.Lock()
 	u.st.State = updateRestarting

@@ -18,6 +18,9 @@ type wifiSessionManager struct {
 	retryDelay time.Duration
 	inputs     *wifiConnListener
 	videos     *wifiConnListener
+	// label and fingerprint identify the paired tablet in the security log.
+	label       string
+	fingerprint string
 	// owner returns the transport currently owning the session ("" if none).
 	owner     func() string
 	browse    func(ctx context.Context, found func(wifilan.Candidate)) error
@@ -81,12 +84,18 @@ func (m *wifiSessionManager) serve(ctx context.Context, c wifilan.Candidate) {
 		log.Printf("Wi-Fi video session rejected: %v", err)
 		return
 	}
+	logSecurityEvent("wifi.session.established", m.sessionDetail())
 	select {
 	case <-closed:
 	case <-ctx.Done():
 	}
 	input.Close()
 	video.Close()
+	logSecurityEvent("wifi.session.ended", m.sessionDetail())
+}
+
+func (m *wifiSessionManager) sessionDetail() map[string]any {
+	return map[string]any{"tablet": m.label, "fingerprint": m.fingerprint}
 }
 
 type closeNotifyConn struct {

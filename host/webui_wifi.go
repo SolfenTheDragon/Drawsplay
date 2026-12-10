@@ -12,13 +12,16 @@ import (
 var wifiPairing *wifiPairingService
 
 type wifiPairingView struct {
-	Enabled     bool             `json:"enabled"`
-	Interface   string           `json:"interface"`
-	Interfaces  []string         `json:"interfaces"`
-	Paired      bool             `json:"paired"`
-	PairedName  string           `json:"pairedName,omitempty"`
-	Pairing     wifiPairingState `json:"pairing"`
-	Unavailable string           `json:"unavailable,omitempty"`
+	Enabled    bool     `json:"enabled"`
+	Interface  string   `json:"interface"`
+	Interfaces []string `json:"interfaces"`
+	Paired     bool     `json:"paired"`
+	PairedName string   `json:"pairedName,omitempty"`
+	// PairedFingerprint is the approval fingerprint of the paired tablet,
+	// shown next to "Forget this tablet" so the user can check it.
+	PairedFingerprint string           `json:"pairedFingerprint,omitempty"`
+	Pairing           wifiPairingState `json:"pairing"`
+	Unavailable       string           `json:"unavailable,omitempty"`
 }
 
 // lanInterfaceNames lists interfaces usable for LAN discovery (up, multicast,
@@ -57,7 +60,7 @@ func (api webUIAPI) wifiView() wifiPairingView {
 	if wifiPairing != nil {
 		view.Pairing = wifiPairing.Snapshot()
 	}
-	view.PairedName, view.Paired = pairedWiFiRuntime.paired()
+	view.PairedName, view.PairedFingerprint, view.Paired = pairedWiFiRuntime.paired()
 	return view
 }
 
@@ -130,6 +133,23 @@ func (api webUIAPI) handleWiFiPairCancel(w http.ResponseWriter, _ *http.Request)
 	writeJSON(w, api.wifiView())
 }
 
+// handleWiFiRevoke forgets the paired tablet: its trust is removed, its
+// session ends and discovery stops. The tablet can pair again with a fresh
+// code; this host keeps nothing of it.
+func (api webUIAPI) handleWiFiRevoke(w http.ResponseWriter, _ *http.Request) {
+	if !api.wifiAvailable(w) {
+		return
+	}
+	label, fingerprint, err := pairedWiFiRuntime.revoke()
+	if err != nil {
+		log.Printf("Wi-Fi revoke failed: %v", err)
+		httpError(w, http.StatusConflict, "%v", err)
+		return
+	}
+	log.Printf("Forgot paired tablet %q (fingerprint %s) via web UI", label, fingerprint)
+	writeJSON(w, api.wifiView())
+}
+
 // applyPairedWiFiSettings reconciles the paired runtime after a settings save
 // and starts pairing when the toggle was just turned on with nobody paired.
 func applyPairedWiFiSettings(store *settingsStore, old, now settings) {
@@ -145,7 +165,7 @@ func applyPairedWiFiSettings(store *settingsStore, old, now settings) {
 	if !now.PairedWiFiEnabled || wifiPairing == nil {
 		return
 	}
-	if _, paired := pairedWiFiRuntime.paired(); !paired {
+	if _, _, paired := pairedWiFiRuntime.paired(); !paired {
 		if err := wifiPairing.Start(false); err != nil {
 			log.Printf("Wi-Fi pairing did not start: %v", err)
 		}

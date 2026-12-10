@@ -82,6 +82,7 @@ func (api webUIAPI) register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/wifi/pairing/approve", securePost(api.csrfToken, api.handleWiFiPairApprove))
 	mux.HandleFunc("/api/wifi/pairing/deny", securePost(api.csrfToken, api.handleWiFiPairDeny))
 	mux.HandleFunc("/api/wifi/pairing/cancel", securePost(api.csrfToken, api.handleWiFiPairCancel))
+	mux.HandleFunc("/api/wifi/revoke", securePost(api.csrfToken, api.handleWiFiRevoke))
 	mux.HandleFunc("/api/desktop/disconnect", securePost(api.csrfToken, api.handleDesktopDisconnect))
 	mux.HandleFunc("/api/session/reconnect-video", securePost(api.csrfToken, api.handleSessionReconnectVideo))
 	mux.HandleFunc("/api/update", getOnly(api.handleUpdate))

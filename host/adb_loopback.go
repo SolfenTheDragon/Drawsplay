@@ -109,10 +109,12 @@ func (l *sameUserListener) Accept() (net.Conn, error) {
 		}
 		if other, err := checkLoopbackPeerUser(c); other {
 			throttledLog("adb-loopback-foreign", "Refused a loopback connection from %s: it belongs to another user", c.RemoteAddr())
+			logLoopbackRefused(c, "the connection belongs to another user")
 			_ = c.Close()
 			continue
 		} else if err != nil {
 			throttledLog("adb-loopback-owner", "Refused a loopback connection from %s: could not verify its owner (%v)", c.RemoteAddr(), err)
+			logLoopbackRefused(c, "the connection's owner could not be verified")
 			_ = c.Close()
 			continue
 		}
@@ -127,6 +129,20 @@ func (l *sameUserListener) Accept() (net.Conn, error) {
 		l.mu.Unlock()
 		return tc, nil
 	}
+}
+
+// logLoopbackRefused records a refused loopback connection in the security
+// log. A port scanner or a stuck client could otherwise fill it, so it is
+// throttled per remote address.
+func logLoopbackRefused(c net.Conn, reason string) {
+	remote := c.RemoteAddr().String()
+	if tcp, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		remote = tcp.IP.String()
+	}
+	logSecurityEventThrottled("loopback-refused-"+remote, "listener.refused", map[string]any{
+		"remote": remote,
+		"reason": reason,
+	})
 }
 
 func (l *sameUserListener) Close() error {

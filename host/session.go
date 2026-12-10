@@ -18,23 +18,29 @@ var hostSessionOwnership sessionOwnership
 
 func (s *sessionOwnership) acquireInput(transport string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if transport == "" || s.inputActive || (s.transport != "" && s.transport != transport) {
+		s.mu.Unlock()
 		return false
 	}
 	s.transport = transport
 	s.inputActive = true
+	s.mu.Unlock()
+	// The event is written after the lock so a full security log never holds
+	// up the session it belongs to.
+	logSecurityEvent("session.started", map[string]any{"transport": transport})
 	return true
 }
 
 func (s *sessionOwnership) releaseInput(transport string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.transport != transport || !s.inputActive {
+		s.mu.Unlock()
 		return
 	}
 	s.inputActive = false
 	s.clearIdleOwner()
+	s.mu.Unlock()
+	logSecurityEvent("session.ended", map[string]any{"transport": transport})
 }
 
 func (s *sessionOwnership) reserveVideo(transport string) bool {

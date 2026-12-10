@@ -25,6 +25,10 @@ type pairingTestEnv struct {
 
 func newPairingTestEnv(t *testing.T) *pairingTestEnv {
 	t.Helper()
+	// The pairing phases record security events; keep them out of the real
+	// config directory.
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	env := &pairingTestEnv{dir: filepath.Join(t.TempDir(), "trust"), foundTablet: make(chan struct{}), tabletWrites: make(chan []byte, 4)}
 	env.svc = newWiFiPairingService(wifiPairingDeps{
 		iface:    func() string { return "test0" },

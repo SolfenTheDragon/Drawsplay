@@ -63,7 +63,15 @@ type wifiPairingService struct {
 	running  bool
 	cancel   context.CancelFunc
 	decision chan bool
+	// done is closed when the running attempt has fully finished: state
+	// settled and the paused runtime resumed. Revocation waits on it so a
+	// pairing attempt cannot take the trust-store lock again afterwards.
+	done chan struct{}
 }
+
+// errPairingDenied is what run returns when the user denied the approval, so
+// the Start tail can tell "denied" (decide already recorded it) from a failure.
+var errPairingDenied = errors.New("pairing denied on this computer; no trust was changed")
 
 func newWiFiPairingService(deps wifiPairingDeps) *wifiPairingService {
 	if deps.timeout <= 0 {
@@ -100,15 +108,19 @@ func (s *wifiPairingService) Start(replace bool) error {
 	s.running = true
 	s.cancel = cancel
 	s.decision = make(chan bool, 1)
-	decision := s.decision
+	s.done = make(chan struct{})
+	decision, done := s.decision, s.done
 	s.state = wifiPairingState{Phase: "waiting"}
 	s.mu.Unlock()
+	logSecurityEvent("wifi.pairing.started", map[string]any{"replace": replace})
 	go func() {
 		err := s.run(ctx, iface, replace, decision)
 		cancel()
 		s.mu.Lock()
 		s.running = false
+		old := s.state
 		cancelled := errors.Is(err, context.Canceled)
+		denied := errors.Is(err, errPairingDenied)
 		switch {
 		case err == nil:
 		case cancelled:
@@ -118,11 +130,41 @@ func (s *wifiPairingService) Start(replace bool) error {
 			s.state = wifiPairingState{Phase: "failed", Error: err.Error()}
 		}
 		s.mu.Unlock()
+		switch {
+		case err == nil:
+			// run recorded wifi.pairing.paired.
+		case cancelled:
+			logSecurityEvent("wifi.pairing.cancelled", pairingStateDetail(old))
+		case denied:
+			// decide recorded wifi.pairing.denied.
+		default:
+			detail := pairingStateDetail(old)
+			detail["error"] = err.Error()
+			logSecurityEvent("wifi.pairing.failed", detail)
+		}
 		if s.deps.resume != nil {
 			s.deps.resume()
 		}
+		close(done)
 	}()
 	return nil
+}
+
+// waitFinished blocks until the running attempt has fully finished or timeout
+// elapses.
+func (s *wifiPairingService) waitFinished(timeout time.Duration) {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 func (s *wifiPairingService) Cancel() {
@@ -136,16 +178,37 @@ func (s *wifiPairingService) Cancel() {
 
 func (s *wifiPairingService) decide(approve bool) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.state.Phase != "approval" {
+		s.mu.Unlock()
 		return errors.New("no tablet is waiting for approval")
 	}
+	detail := pairingStateDetail(s.state)
 	select {
 	case s.decision <- approve:
+		s.mu.Unlock()
+		if approve {
+			logSecurityEvent("wifi.pairing.approved", detail)
+		} else {
+			logSecurityEvent("wifi.pairing.denied", detail)
+		}
 		return nil
 	default:
+		s.mu.Unlock()
 		return errors.New("a decision was already submitted")
 	}
+}
+
+// pairingStateDetail picks the security-log identifiers out of a pairing
+// state: which tablet, and the fingerprint that was shown for it.
+func pairingStateDetail(st wifiPairingState) map[string]any {
+	detail := map[string]any{}
+	if st.Tablet != "" {
+		detail["tablet"] = st.Tablet
+	}
+	if st.Fingerprint != "" {
+		detail["fingerprint"] = st.Fingerprint
+	}
+	return detail
 }
 
 func (s *wifiPairingService) Approve() error { return s.decide(true) }
@@ -210,7 +273,9 @@ func (s *wifiPairingService) run(ctx context.Context, iface string, replace bool
 			Error: "A code check failed. Pairing is still open: enter this code on the tablet again."})
 	}
 	defer secured.Close()
-	s.set(wifiPairingState{Phase: "approval", Tablet: tablet.Name, Fingerprint: fmt.Sprintf("%x", pin[:6]), ExpiresAtMs: deadline.UnixMilli()})
+	fingerprint := wifiFingerprintPrefix(pin)
+	s.set(wifiPairingState{Phase: "approval", Tablet: tablet.Name, Fingerprint: fingerprint, ExpiresAtMs: deadline.UnixMilli()})
+	logSecurityEvent("wifi.pairing.approval", map[string]any{"tablet": tablet.Name, "fingerprint": fingerprint})
 
 	select {
 	case <-ctx.Done():
@@ -220,7 +285,7 @@ func (s *wifiPairingService) run(ctx context.Context, iface string, replace bool
 		return ctx.Err()
 	case approved := <-decision:
 		if !approved {
-			return errors.New("pairing denied on this computer; no trust was changed")
+			return errPairingDenied
 		}
 	}
 	if err := secured.SetDeadline(deadline); err != nil {
@@ -239,7 +304,8 @@ func (s *wifiPairingService) run(ctx context.Context, iface string, replace bool
 	if _, err := secured.Write([]byte{2}); err != nil {
 		return fmt.Errorf("host trust saved, but the tablet missed the final confirmation: %w", err)
 	}
-	s.set(wifiPairingState{Phase: "done", Tablet: tablet.Name})
+	s.set(wifiPairingState{Phase: "done", Tablet: tablet.Name, Fingerprint: fingerprint})
+	logSecurityEvent("wifi.pairing.paired", map[string]any{"tablet": tablet.Name, "fingerprint": fingerprint})
 	return nil
 }
 

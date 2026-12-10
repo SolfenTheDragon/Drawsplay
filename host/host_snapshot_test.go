@@ -33,7 +33,7 @@ func TestStatusAndDiagnosticsKeepTheirJSONNames(t *testing.T) {
 		t.Errorf("status keys = %v\nwant %v", got, status)
 	}
 	diagnostics := []string{"activeClient", "activeInputDevice", "adb", "aoa", "clientVideoStats", "generatedAt", "inputLocked",
-		"logCursor", "logLines", "metrics", "runtime", "settings", "setup", "video", "warnings"}
+		"logCursor", "logLines", "metrics", "runtime", "securityEvents", "settings", "setup", "video", "warnings"}
 	if got := jsonKeys(t, hostDiagnostics{}); !slices.Equal(got, diagnostics) {
 		t.Errorf("diagnostics keys = %v\nwant %v", got, diagnostics)
 	}
