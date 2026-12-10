@@ -294,6 +294,13 @@ type scHarness struct {
 
 func startScreencopyPump(t *testing.T, layout scBuffer, transform int32, w, h, fps int, setup ...func(*fakeScreencopy)) *scHarness {
 	t.Helper()
+	return startScreencopyPumpAs(t, false, layout, transform, w, h, fps, setup...)
+}
+
+// startScreencopyPumpAs is startScreencopyPump for a compositor that sends
+// frames upright (upright) or in the output's own orientation.
+func startScreencopyPumpAs(t *testing.T, upright bool, layout scBuffer, transform int32, w, h, fps int, setup ...func(*fakeScreencopy)) *scHarness {
+	t.Helper()
 	f := newFakeWl(t)
 	outs := f.serveOutputs(3)
 	outs.set(100, fakeWlOutput{name: "eDP-1", w: 1280, h: 800, modeW: 1280, modeH: 800, scale: 1})
@@ -305,7 +312,7 @@ func startScreencopyPump(t *testing.T, layout scBuffer, transform int32, w, h, f
 	c := f.connect()
 	ctx, cancel := context.WithCancel(context.Background())
 	hs := &scHarness{f: f, outs: outs, sc: sc, sink: &frameSink{frames: make(chan []byte, 256)}, done: make(chan error, 1)}
-	go func() { hs.done <- pumpScreencopy(ctx, c, hs.sink, "HEADLESS-1", w, h, fps) }()
+	go func() { hs.done <- pumpScreencopy(ctx, c, hs.sink, "HEADLESS-1", upright, w, h, fps) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -425,6 +432,21 @@ func TestPumpScreencopyTurnsARotatedOutput(t *testing.T) {
 	hs := startScreencopyPump(t, layout, wlOutputTransform90, 2, 4, 100)
 	if f := hs.sink.next(t); len(f) != 2*4*4 {
 		t.Fatalf("frame of %d bytes for a 2x4 stream", len(f))
+	}
+}
+
+// Hyprland sends a turned output's frames already upright: the buffer has
+// the stream's own size and is not turned again.
+func TestPumpScreencopyTakesUprightFramesAsTheyCome(t *testing.T) {
+	layout := scBuffer{format: wlShmXRGB8888, width: 2, height: 4, stride: 8}
+	hs := startScreencopyPumpAs(t, true, layout, wlOutputTransform90, 2, 4, 100)
+	if f := hs.sink.next(t); len(f) != 2*4*4 {
+		t.Fatalf("frame of %d bytes for a 2x4 stream", len(f))
+	}
+	select {
+	case err := <-hs.done:
+		t.Fatalf("pump ended: %v", err)
+	default:
 	}
 }
 

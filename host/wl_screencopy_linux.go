@@ -65,7 +65,7 @@ func screencopyInput(target captureTarget, fps int) func(context.Context, io.Wri
 		}
 		defer c.Close()
 		growPipe(w, screencopyPipeSize)
-		return pumpScreencopy(ctx, c, w, target.OutputName, target.Width, target.Height, fps)
+		return pumpScreencopy(ctx, c, w, target.OutputName, target.ScreencopyUpright, target.Width, target.Height, fps)
 	}
 }
 
@@ -129,6 +129,8 @@ type screencopy struct {
 	mgr, mgrV  uint32
 	shm        uint32
 	outputName string
+	// upright: frames come turned as the output shows them.
+	upright bool
 	// width x height is the stream size: the output's upright picture,
 	// cropped to even dimensions.
 	width, height int
@@ -138,7 +140,7 @@ type screencopy struct {
 // pumpScreencopy writes frames of the output called outputName to w at fps
 // until ctx ends (nil) or the output can no longer be recorded: it is gone,
 // or its picture no longer has the stream's size.
-func pumpScreencopy(ctx context.Context, c *wlConn, w io.Writer, outputName string, width, height, fps int) error {
+func pumpScreencopy(ctx context.Context, c *wlConn, w io.Writer, outputName string, upright bool, width, height, fps int) error {
 	if width <= 0 || height <= 0 || fps <= 0 {
 		return fmt.Errorf("invalid screencopy stream %dx%d at %d fps", width, height, fps)
 	}
@@ -153,7 +155,7 @@ func pumpScreencopy(ctx context.Context, c *wlConn, w io.Writer, outputName stri
 	if len(shms) == 0 {
 		return errors.New("the compositor offers no wl_shm")
 	}
-	s := &screencopy{c: c, outs: outs, outputName: outputName, width: width, height: height}
+	s := &screencopy{c: c, outs: outs, outputName: outputName, upright: upright, width: width, height: height}
 	if s.mgr, s.mgrV, err = reg.bind(mgrs[0], screencopyManagerVersion, nil); err != nil {
 		return err
 	}
@@ -248,6 +250,9 @@ func (s *screencopy) capture() (*scFrame, error) {
 		return nil, fmt.Errorf("output %s is gone", s.outputName)
 	}
 	f := &scFrame{events: make(chan scFrameEvent, 16), transform: info.Transform}
+	if s.upright {
+		f.transform = 0
+	}
 	id, err := s.c.create(func(op uint16, m *wlMessage) {
 		ev := scFrameEvent{op: op}
 		switch op {

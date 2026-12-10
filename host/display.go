@@ -68,6 +68,10 @@ type captureTarget struct {
 	// The compositor's name of the output to record (Kind ==
 	// captureScreencopy).
 	OutputName string
+	// ScreencopyUpright: the compositor's wlr-screencopy frames come turned
+	// as the output shows them (Hyprland), not in the output's own
+	// orientation as wlroots sends them, so they are not turned again.
+	ScreencopyUpright bool
 
 	// Requested stream dimensions (used where the mechanism can negotiate
 	// them, e.g. Mutter virtual monitors).

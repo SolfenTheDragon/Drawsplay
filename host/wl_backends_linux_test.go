@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -212,11 +214,31 @@ func (f *fakeHypr) serve(c net.Conn) {
 			f.monitors = append(f.monitors, hyprJSONMonitor{Name: "Drawsplay", Width: 1920, Height: 1080, X: 1920, Scale: 1, Make: "headless", MirrorOf: "none"})
 		}
 	case strings.HasPrefix(req, "keyword ") && f.lua:
-		reply = "keyword can't be used with a Lua config, use eval"
+		reply = "unknown request" // as Hyprland 0.57.2 answers
+	case strings.HasPrefix(req, "eval ") && !f.lua:
+		reply = "unknown request"
+	case strings.HasPrefix(req, "eval hl.monitor(") || strings.HasPrefix(req, "keyword monitor "):
+		// Applied as Hyprland applies it, if a frame later.
+		if m := hyprRuleMode.FindStringSubmatch(req); m != nil {
+			for i := range f.monitors {
+				if f.monitors[i].Name == "Drawsplay" {
+					mon := &f.monitors[i]
+					mon.Width, _ = strconv.Atoi(m[1])
+					mon.Height, _ = strconv.Atoi(m[2])
+					mon.X, _ = strconv.Atoi(m[3])
+					mon.Y, _ = strconv.Atoi(m[4])
+				}
+			}
+		}
 	}
-	f.reqs = append(f.reqs, req)
+	if req != "j/monitors all" { // a query, not a command
+		f.reqs = append(f.reqs, req)
+	}
 	c.Write([]byte(reply))
 }
+
+// hyprRuleMode finds a monitor rule's mode and position, in either form.
+var hyprRuleMode = regexp.MustCompile(`(\d+)x(\d+)@60"?,(?: position = ")?(-?\d+)x(-?\d+)`)
 
 func (f *fakeHypr) takeReqs() []string {
 	f.mu.Lock()
@@ -318,5 +340,35 @@ func TestDetectWlExtBackendNeedsALiveCompositor(t *testing.T) {
 	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
 	if b := detectWlExtBackend(); b == nil || !wlExtNeedsPipeWire(b) {
 		t.Fatalf("KDE detected as %v", b)
+	}
+}
+
+func TestHyprRuleKeepsTheKeywordErrorWithoutEval(t *testing.T) {
+	dir := shortTempDir(t)
+	var mu sync.Mutex
+	var reqs []string
+	serveUnix(t, filepath.Join(dir, ".socket.sock"), func(c net.Conn) {
+		defer c.Close()
+		buf := make([]byte, 4096)
+		n, _ := c.Read(buf)
+		req := string(buf[:n])
+		mu.Lock()
+		reqs = append(reqs, req)
+		mu.Unlock()
+		if strings.HasPrefix(req, "keyword ") {
+			c.Write([]byte("Invalid monitor rule")) // an older Hyprland, no eval
+		} else {
+			c.Write([]byte("unknown request"))
+		}
+	})
+	s := &hyprOutput{dir: dir}
+	err := s.rule("monitor Drawsplay,bad", `hl.monitor({ output = "Drawsplay" })`)
+	if err == nil || !strings.Contains(err.Error(), "Invalid monitor rule") {
+		t.Fatalf("err = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqs) != 2 || !strings.HasPrefix(reqs[1], "eval ") || s.lua {
+		t.Fatalf("requests %q, lua %v", reqs, s.lua)
 	}
 }

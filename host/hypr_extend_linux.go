@@ -29,6 +29,10 @@ const (
 	hyprIPCTimeout = 3 * time.Second
 )
 
+// hyprApplyWait bounds the wait for a monitor rule to take effect: Hyprland
+// answers "ok" first and applies the rule on a later frame (a test hook).
+var hyprApplyWait = 2 * time.Second
+
 var hyprPenPattern = regexp.MustCompile(`^drawsplay-pen(-\d+)?$`)
 var hyprTouchPattern = regexp.MustCompile(`^drawsplay-touch(-\d+)?$`)
 
@@ -215,7 +219,8 @@ func (s *hyprOutput) Name() string             { return hyprOutputName }
 func (s *hyprOutput) Changed() <-chan struct{} { return s.changed }
 func (s *hyprOutput) Closed() <-chan struct{}  { return s.closed }
 func (s *hyprOutput) Target() captureTarget {
-	return captureTarget{Kind: captureScreencopy, OutputName: hyprOutputName}
+	// Seen on Hyprland 0.57.2: a turned output's frames come upright.
+	return captureTarget{Kind: captureScreencopy, OutputName: hyprOutputName, ScreencopyUpright: true}
 }
 
 func (s *hyprOutput) State() (wlExtState, error) {
@@ -227,18 +232,27 @@ func (s *hyprOutput) State() (wlExtState, error) {
 
 // rule applies a configuration rule: legacy is the `keyword` form, lua the
 // `eval` form for Lua configurations.
+//
+// A Lua configuration (the only kind Hyprland 0.57 loads) refuses keyword,
+// answering "unknown request"; older ones have no eval. So a refused keyword
+// is tried again as eval, and the keyword's error stands when eval fails
+// too.
 func (s *hyprOutput) rule(legacy, lua string) error {
 	s.mu.Lock()
 	useLua := s.lua
 	s.mu.Unlock()
 	if !useLua {
-		reply, err := hyprCall(s.dir, "keyword "+legacy)
-		if err != nil || !strings.Contains(reply, "eval") {
-			return hyprOK(reply, err)
+		kerr := hyprOK(hyprCall(s.dir, "keyword "+legacy))
+		if kerr == nil {
+			return nil
+		}
+		if hyprOK(hyprCall(s.dir, "eval "+lua)) != nil {
+			return kerr
 		}
 		s.mu.Lock()
 		s.lua = true
 		s.mu.Unlock()
+		return nil
 	}
 	return hyprOK(hyprCall(s.dir, "eval "+lua))
 }
@@ -247,9 +261,29 @@ func (s *hyprOutput) Configure(c wlExtConfig) error {
 	mode := fmt.Sprintf("%dx%d@60", c.ModeW, c.ModeH)
 	pos := fmt.Sprintf("%dx%d", c.X, c.Y)
 	scale := strconv.FormatFloat(c.Scale, 'f', -1, 64)
-	return s.rule(
+	err := s.rule(
 		fmt.Sprintf("monitor %s,%s,%s,%s,transform,%d", hyprOutputName, mode, pos, scale, c.Transform),
 		fmt.Sprintf(`hl.monitor({ output = %q, mode = %q, position = %q, scale = %q, transform = %d })`, hyprOutputName, mode, pos, scale, c.Transform))
+	if err != nil {
+		return err
+	}
+	// The caller checks the result: wait until it shows, or the wait ends.
+	deadline := time.Now().Add(hyprApplyWait)
+	for {
+		outs, err := hyprMonitors(s.dir)
+		if err == nil {
+			for _, o := range outs {
+				if o.Name == hyprOutputName && o.Active && o.ModeW == c.ModeW && o.ModeH == c.ModeH &&
+					o.Rect.X == c.X && o.Rect.Y == c.Y && o.Transform == c.Transform {
+					return nil
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // MapTablet points the Drawsplay Pen's device rule at the output.
