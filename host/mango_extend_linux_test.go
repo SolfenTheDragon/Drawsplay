@@ -4,9 +4,9 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,10 +18,10 @@ import (
 // one line of JSON back, then the connection closes. Its virtual output
 // dispatches add and remove heads of om.
 type fakeMango struct {
-	mu      sync.Mutex
-	om      *fakeOutputMgmt
-	devices []mangoJSONDevice
-	cmds    []string
+	mu     sync.Mutex
+	om     *fakeOutputMgmt
+	cursor string // get cursorpos's answer
+	cmds   []string
 }
 
 func (m *fakeMango) serve(c net.Conn) {
@@ -34,7 +34,7 @@ func (m *fakeMango) serve(c net.Conn) {
 	m.mu.Lock()
 	m.cmds = append(m.cmds, cmd)
 	om := m.om
-	devices := m.devices
+	cursor := m.cursor
 	m.mu.Unlock()
 	reply := `{"success":true}`
 	switch cmd {
@@ -44,9 +44,11 @@ func (m *fakeMango) serve(c net.Conn) {
 		om.remove(func(h *fakeWlrHead) bool { return h.headless })
 	case "get version":
 		reply = `{"version":"0.19.14"}`
-	case "get all-devices":
-		data, _ := json.Marshal(map[string]any{"devices": devices})
-		reply = string(data)
+	case "get cursorpos":
+		reply = cursor
+		if reply == "" {
+			reply = `{"x":0,"y":0,"monitor":"eDP-1"}`
+		}
 	default:
 		if !strings.HasPrefix(cmd, "dispatch ") {
 			reply = `{"error":"unknown command"}`
@@ -138,30 +140,54 @@ func TestMangoBackendMakesConfiguresAndRemovesItsOutput(t *testing.T) {
 		t.Fatal("no change heard")
 	}
 
-	// The pen follows a device rule naming it; a type rule does not count.
-	m.mu.Lock()
-	m.devices = []mangoJSONDevice{
-		{Name: "Drawsplay Pen", Identifier: "7504:20548:Drawsplay Pen", Matched: true, MatchedRule: "Drawsplay Pen"},
-		{Name: "Drawsplay Touch", Identifier: "7504:20550:Drawsplay Touch", Matched: true, MatchedRule: "touch"},
+	// The pen's rule is tried by hovering the pen at the tablet's middle:
+	// mapped, mango's cursor lands at the output's middle.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	conf := filepath.Join(home, ".config", "mango", "config.conf")
+	os.MkdirAll(filepath.Dir(conf), 0o755)
+	var hovers []string
+	prevHover := hoverPen
+	hoverPen = func(x, y int32) (func(), bool) {
+		hovers = append(hovers, fmt.Sprintf("in %d,%d", x, y))
+		return func() { hovers = append(hovers, "out") }, true
 	}
+	t.Cleanup(func() { hoverPen = prevHover })
+	prevWait := mangoProbeWait
+	mangoProbeWait = 100 * time.Millisecond
+	t.Cleanup(func() { mangoProbeWait = prevWait })
+	m.mu.Lock()
+	m.cursor = `{"x":3034.5,"y":616,"monitor":"Drawsplay"}`
 	m.mu.Unlock()
+	os.WriteFile(conf, []byte("device_rule=type:touch,monitor:Drawsplay\n"), 0o644)
 	if err := hd.MapTablet(); err != nil {
 		t.Fatalf("MapTablet: %v", err)
+	}
+	if fmt.Sprint(hovers) != fmt.Sprintf("[in %d,%d out]", absRange/2, absRange/2) {
+		t.Fatalf("hovers = %q", hovers)
 	}
 	if touchMapped.Load() {
 		t.Fatal("touch counted as mapped by a type rule")
 	}
-	m.mu.Lock()
-	m.devices = []mangoJSONDevice{
-		{Name: "Drawsplay Pen", Identifier: "7504:20548:Drawsplay Pen"},
-		{Name: "Drawsplay Touch", Identifier: "7504:20550:Drawsplay Touch", Matched: true, MatchedRule: "7504:20550:Drawsplay Touch"},
+	// The touch rule may sit in a sourced file and name the identifier.
+	os.WriteFile(conf, []byte("# device_rule=name:Drawsplay Touch,monitor:Drawsplay\nsource=./input.conf\n"), 0o644)
+	os.WriteFile(filepath.Join(filepath.Dir(conf), "input.conf"), []byte("  device_rule = name:7504:20550:Drawsplay Touch, monitor:Drawsplay\n"), 0o644)
+	if err := hd.MapTablet(); err != nil {
+		t.Fatalf("MapTablet: %v", err)
 	}
+	if !touchMapped.Load() {
+		t.Fatal("touch not counted as mapped by its identifier's rule")
+	}
+	// Unmapped, the pen spans the layout: the cursor lands elsewhere, and
+	// fingers stay on the pen whatever the configuration says.
+	m.mu.Lock()
+	m.cursor = `{"x":2010.5,"y":616,"monitor":"Virtual-1"}`
 	m.mu.Unlock()
 	if err := hd.MapTablet(); err == nil || !strings.Contains(err.Error(), "device_rule=name:Drawsplay Pen,monitor:Drawsplay") {
 		t.Fatalf("MapTablet without a pen rule: %v", err)
 	}
-	if !touchMapped.Load() {
-		t.Fatal("touch not counted as mapped by its identifier's rule")
+	if touchMapped.Load() {
+		t.Fatal("touch counted as mapped while the pen is not")
 	}
 	m.takeCmds()
 

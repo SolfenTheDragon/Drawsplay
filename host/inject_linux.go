@@ -192,7 +192,51 @@ func newInjector() injector {
 	}
 	setOperationalWarning("uinput-runtime", "")
 	log.Printf("Input injection ready (uinput pen tablet, keyboard=%v, multitouch=%v)", kbFd >= 0, touchFd >= 0)
-	return &linuxInjector{fd: fd, kbFd: kbFd, touchFd: touchFd}
+	l := &linuxInjector{fd: fd, kbFd: kbFd, touchFd: touchFd}
+	penProbe.mu.Lock()
+	penProbe.l = l
+	penProbe.mu.Unlock()
+	return l
+}
+
+// penProbe is the latest injector's pen, which hoverPen lends to a display
+// backend testing where the compositor maps it.
+var penProbe struct {
+	mu sync.Mutex
+	l  *linuxInjector
+}
+
+// hoverPen brings the idle Drawsplay Pen into range at axis values x, y,
+// without pressure, and returns what takes it out of range again; false
+// when there is no pen or it is in use. A test hook.
+var hoverPen = func(x, y int32) (leave func(), ok bool) {
+	penProbe.mu.Lock()
+	l := penProbe.l
+	penProbe.mu.Unlock()
+	if l == nil {
+		return nil, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.tool != 0 || l.fd < 0 {
+		return nil, false
+	}
+	l.writeEvents(l.fd, []inputEvent{
+		{typ: evKey, code: btnToolPen, value: 1},
+		{typ: evAbs, code: absX, value: x},
+		{typ: evAbs, code: absY, value: y},
+		{typ: evAbs, code: absPressure, value: 0},
+		{typ: evSyn, code: synReport},
+	})
+	l.tool = btnToolPen
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.tool == btnToolPen {
+			l.writeEvents(l.fd, []inputEvent{{typ: evKey, code: btnToolPen, value: 0}, {typ: evSyn, code: synReport}})
+			l.tool = 0
+		}
+	}, true
 }
 
 // setupUinputDevice declares capabilities and creates the device node.
@@ -267,6 +311,11 @@ func ioctlPtr(fd int, req uintptr, arg unsafe.Pointer) error {
 }
 
 func (l *linuxInjector) close() {
+	penProbe.mu.Lock()
+	if penProbe.l == l {
+		penProbe.l = nil
+	}
+	penProbe.mu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	_ = unix.IoctlSetInt(l.fd, uiDevDestroy, 0)
@@ -324,18 +373,36 @@ func (l *linuxInjector) inject(msg *packet) {
 	if l.tool != 0 && l.tool != tool {
 		key(l.tool, 0)
 	}
+	position := func() {
+		if msg.Width > 0 && msg.Height > 0 {
+			x, y := tabletAbsCoords(float64(msg.X)/float64(msg.Width), float64(msg.Y)/float64(msg.Height), activeTarget())
+			abs(absX, x)
+			abs(absY, y)
+		}
+	}
+	pressure := pressureValue(msg)
+	tx, ty := tiltValues(msg)
 	if inRange && l.tool != tool {
 		key(tool, 1)
+		if pressure > 0 {
+			// A tool that comes into range already pressing (a finger's
+			// down) makes libinput's pressure-offset heuristic, which
+			// settles over the first proximity events, take that pressure
+			// for the pen's resting pressure: later contacts then come at
+			// no pressure and without a tip down, so the cursor follows but
+			// never clicks. So the tool first hovers at no pressure in a
+			// frame of its own, as a real pen does.
+			position()
+			abs(absPressure, 0)
+			abs(absTiltX, tx)
+			abs(absTiltY, ty)
+			events = append(events, inputEvent{typ: evSyn, code: synReport})
+		}
 	}
 
 	// Position, pressure, tilt always accompany the event.
-	if msg.Width > 0 && msg.Height > 0 {
-		x, y := tabletAbsCoords(float64(msg.X)/float64(msg.Width), float64(msg.Y)/float64(msg.Height), activeTarget())
-		abs(absX, x)
-		abs(absY, y)
-	}
-	abs(absPressure, pressureValue(msg))
-	tx, ty := tiltValues(msg)
+	position()
+	abs(absPressure, pressure)
 	abs(absTiltX, tx)
 	abs(absTiltY, ty)
 
@@ -435,25 +502,25 @@ func tiltValues(msg *packet) (int32, int32) {
 }
 
 // tabletAbsCoords converts a normalized tablet position into absolute axis
-// values. The axes normally span the display the device is mapped to. On an
-// X11 extended display that nothing maps the device to (see
-// x11_tablet_linux.go), the X server spreads them across the whole X screen,
-// so the position is aimed at the display's rectangle within the screen; the
-// tablet's edges land on the centers of the display's edge pixels, keeping
-// input on the display.
+// values. The axes normally span the display the device is mapped to. Where
+// nothing maps the device, it spreads across the whole desktop: the X screen
+// on an X11 extended display (see x11_tablet_linux.go), mango's output layout
+// without a device rule. The position is then aimed at the display's
+// rectangle within the desktop; the tablet's edges land on the centers of
+// the display's edge pixels, keeping input on the display.
 func tabletAbsCoords(nx, ny float64, t *captureTarget) (int32, int32) {
 	nx, ny = clamp01(nx), clamp01(ny)
-	if t == nil || t.Kind != captureX11Grab || t.Rect.empty() || t.TabletMapped ||
+	if t == nil || (t.Kind != captureX11Grab && t.Kind != captureScreencopy) || t.Rect.empty() || t.TabletMapped ||
 		t.DesktopWidth <= 0 || t.DesktopHeight <= 0 {
 		return int32(nx * absRange), int32(ny * absRange)
 	}
-	return x11ScreenAbs(t.Rect.X, t.Rect.W, t.DesktopWidth, nx),
-		x11ScreenAbs(t.Rect.Y, t.Rect.H, t.DesktopHeight, ny)
+	return x11ScreenAbs(t.Rect.X-t.DesktopX, t.Rect.W, t.DesktopWidth, nx),
+		x11ScreenAbs(t.Rect.Y-t.DesktopY, t.Rect.H, t.DesktopHeight, ny)
 }
 
-// x11ScreenAbs returns the axis value the X server places at pixel
-// offset+n*(size-1) of a screen axis of the given length: it scales a value v
-// to v*length/(absRange+1).
+// x11ScreenAbs returns the axis value the X server (and libinput, for
+// wlroots) places at pixel offset+n*(size-1) of a desktop axis of the given
+// length: it scales a value v to v*length/(absRange+1).
 func x11ScreenAbs(offset, size, length int, n float64) int32 {
 	pixel := float64(offset) + n*float64(size-1) + 0.5
 	v := math.Round(pixel * (absRange + 1) / float64(length))

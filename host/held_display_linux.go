@@ -195,6 +195,9 @@ type observedOutput struct {
 	Present, Active, Mirrored bool
 	W, H                      int // the size the stream would have
 	Rect                      displayRect
+	// Desktop is the desktop area an unmapped tablet spans, where the
+	// target aims within it (captureTarget.DesktopX...); empty otherwise.
+	Desktop displayRect
 }
 
 // applyChangeLocked compares a settled observation of output name with the
@@ -210,6 +213,9 @@ func (s *extendSession) applyChangeLocked(name string, obs observedOutput) (rest
 		if obs.Rect != t.Rect {
 			s.target.Rect = obs.Rect
 			log.Printf("%s %s moved to %dx%d+%d+%d", s.label, name, obs.Rect.W, obs.Rect.H, obs.Rect.X, obs.Rect.Y)
+		}
+		if !obs.Desktop.empty() {
+			setTargetDesktop(&s.target, obs.Desktop)
 		}
 		return false
 	case !obs.Present:

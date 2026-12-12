@@ -97,11 +97,12 @@ type captureTarget struct {
 	// primary display.
 	Rect displayRect
 
-	// Size of the X screen that Rect lies in (X11 extended display only).
-	// The X server spreads an absolute input device over the whole screen,
-	// so the injector needs it to aim at Rect.
-	DesktopWidth  int
-	DesktopHeight int
+	// The desktop area that Rect lies in, when an absolute input device
+	// nothing maps spreads over it: the X screen (X11 extended display), or
+	// mango's whole output layout. The injector needs it to aim at Rect.
+	DesktopX, DesktopY int
+	DesktopWidth       int
+	DesktopHeight      int
 
 	// TabletMapped: the compositor (Muffin, Mutter, KWin, sway, Hyprland)
 	// maps the tablet input device itself onto this display (see

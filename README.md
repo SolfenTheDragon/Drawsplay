@@ -136,7 +136,7 @@ The settings page's **Troubleshooting** section shows setup checks and can save 
 #### Linux: mirror instead of an extra display
 
 - **Wayland:** use GNOME, KDE Plasma 6, sway, Hyprland or mango.
-- **mango:** pen and touch only land on the tablet's display if mango's config maps them there. Add these two lines, then reload mango's config:
+- **mango:** pen and touch land on the tablet's display either way, but multi-touch gestures (pinch, two-finger scroll) need mango's config to map the tablet's devices there. Add these two lines, then reload mango's config:
 
   ```
   device_rule=name:Drawsplay Pen,monitor:Drawsplay

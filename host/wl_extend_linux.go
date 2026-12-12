@@ -378,6 +378,8 @@ type wlExtObserved struct {
 	// Outputs names the other outputs; a change is a hotplug.
 	Outputs string
 	Reloads uint64
+	// Desktop bounds every switched-on output, this one included.
+	Desktop displayRect
 }
 
 func observeWlExt(st wlExtState, name string) wlExtObserved {
@@ -410,7 +412,28 @@ func observeWlExt(st wlExtState, name string) wlExtObserved {
 	if len(rects) > 0 && !obs.Mirrored {
 		obs.Placement, obs.Placed = placementOf(cur.Rect, boundsOf(rects))
 	}
+	obs.Desktop = boundsOf(append(rects, cur.Rect))
 	return obs
+}
+
+// spansDesktop reports whether an input device the compositor does not map
+// spreads over the whole output layout on hd's backend, so the injector can
+// aim at the output within it (mango; others map the device or say nothing).
+func spansDesktop(hd wlExtHandle) bool {
+	s, ok := hd.(interface{ SpansDesktop() bool })
+	return ok && s.SpansDesktop()
+}
+
+func desktopIf(ok bool, d displayRect) displayRect {
+	if ok {
+		return d
+	}
+	return displayRect{}
+}
+
+// setTargetDesktop records the desktop area an unmapped tablet spans.
+func setTargetDesktop(t *captureTarget, d displayRect) {
+	t.DesktopX, t.DesktopY, t.DesktopWidth, t.DesktopHeight = d.X, d.Y, d.W, d.H
 }
 
 func wlExtTarget(hd wlExtHandle, obs wlExtObserved, label string, mapped bool) (captureTarget, error) {
@@ -424,6 +447,9 @@ func wlExtTarget(hd wlExtHandle, obs wlExtObserved, label string, mapped bool) (
 	// Encoders need even dimensions.
 	t.Width, t.Height = obs.W&^1, obs.H&^1
 	t.Rect, t.Mirrored, t.TabletMapped = obs.Rect, obs.Mirrored, mapped
+	if spansDesktop(hd) {
+		setTargetDesktop(&t, obs.Desktop)
+	}
 	return t, nil
 }
 
@@ -659,6 +685,7 @@ func (d *wlExtDisplay) watch(base wlExtObserved) {
 		}
 		restart := d.applyChangeLocked(hd.Name(), observedOutput{
 			Present: obs.Present, Active: obs.Active, Mirrored: obs.Mirrored, W: obs.W, H: obs.H, Rect: obs.Rect,
+			Desktop: desktopIf(spansDesktop(hd), obs.Desktop),
 		})
 		d.mu.Unlock()
 		if restart {

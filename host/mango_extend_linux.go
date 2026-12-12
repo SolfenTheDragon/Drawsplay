@@ -12,8 +12,16 @@ package main
 // but not set their mode, hence wlr-output-management. Its only way to
 // change a device rule at runtime, setoption, also reruns the configuration's
 // exec lines, so the host never uses it: the Drawsplay Pen and Touch follow
-// the output only through device rules in the user's configuration, which
-// MapTablet checks for.
+// the output only through device rules in the user's configuration.
+//
+// mango's device list leaves tablets and touchscreens out, so MapTablet
+// finds the pen's rule by trying it: the pen hovers at the middle of the
+// tablet and mango's cursor shows where it went. Without the rule mango
+// spreads the pen over the whole layout, and the injector aims at the
+// output within it (SpansDesktop). A touchscreen cannot be tried without
+// touching something, and without a rule mango maps it to the focused
+// display, so fingers use the touch device only when the pen's rule works
+// and the configuration has the touch rule too (mangoConfigHasRule).
 
 import (
 	"bufio"
@@ -21,7 +29,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,49 +101,6 @@ func mangoDispatch(sock string, args ...string) error {
 		return fmt.Errorf("mango: %s", r.Error)
 	}
 	return nil
-}
-
-type mangoJSONDevice struct {
-	Name        string `json:"name"`
-	Identifier  string `json:"identifier"`
-	Matched     bool   `json:"matched"`
-	MatchedRule string `json:"matched_rule"`
-}
-
-// mangoDeviceRules finds which of the named input devices a device rule
-// matches by name (or by its vendor:product:name identifier); a type rule
-// does not count. A device missing is an error.
-func mangoDeviceRules(sock string, names ...string) (map[string]error, error) {
-	reply, err := mangoCall(sock, "get all-devices")
-	if err != nil {
-		return nil, err
-	}
-	var r struct {
-		Devices []mangoJSONDevice `json:"devices"`
-		Error   string            `json:"error"`
-	}
-	if err := json.Unmarshal(reply, &r); err != nil {
-		return nil, fmt.Errorf("mango devices: %w", err)
-	}
-	if r.Error != "" {
-		return nil, fmt.Errorf("mango: %s", r.Error)
-	}
-	res := map[string]error{}
-	for _, name := range names {
-		res[name] = fmt.Errorf("mango does not list the %s device", name)
-		for _, d := range r.Devices {
-			if d.Name != name {
-				continue
-			}
-			if d.Matched && (d.MatchedRule == d.Name || d.MatchedRule == d.Identifier) {
-				res[name] = nil
-			} else {
-				res[name] = fmt.Errorf("add `device_rule=name:%s,monitor:%s` to mango's configuration", name, mangoOutputName)
-			}
-			break
-		}
-	}
-	return res, nil
 }
 
 // mangoHeadVirtual: a headless output, which the host never falls back to.
@@ -290,13 +260,165 @@ func (s *mangoOutput) Configure(c wlExtConfig) error {
 }
 
 func (s *mangoOutput) MapTablet() error {
-	rules, err := mangoDeviceRules(s.sock, mangoPenDevice, mangoTouchDevice)
-	if err != nil {
-		noteTouchMapping("mango", mangoOutputName, err)
-		return err
+	err := s.probePen()
+	touch := err
+	if err == nil && !mangoConfigHasRule(s.sock, mangoTouchDevice) || err != nil && strings.Contains(err.Error(), "device_rule") {
+		// Fingers follow the touch device's rule only once the pen's works.
+		touch = mangoRuleMissing(mangoTouchDevice)
 	}
-	noteTouchMapping("mango", mangoOutputName, rules[mangoTouchDevice])
-	return rules[mangoPenDevice]
+	noteTouchMapping("mango", mangoOutputName, touch)
+	if err != nil && strings.Contains(err.Error(), "device_rule") {
+		return fmt.Errorf("%w; until then input is aimed at %s across all displays", err, mangoOutputName)
+	}
+	return err
+}
+
+// SpansDesktop: mango spreads a tablet without a device rule over the whole
+// output layout.
+func (s *mangoOutput) SpansDesktop() bool { return true }
+
+func mangoRuleMissing(device string) error {
+	return fmt.Errorf("add `device_rule=name:%s,monitor:%s` to mango's configuration", device, mangoOutputName)
+}
+
+// mangoProbeWait bounds the wait for mango's cursor to follow the probe.
+var mangoProbeWait = 500 * time.Millisecond
+
+// probePen hovers the pen at the middle of the tablet: mango's cursor lands
+// at the middle of the output when a device rule maps the pen to it.
+func (s *mangoOutput) probePen() error {
+	var r displayRect
+	if st, err := s.State(); err == nil {
+		for _, o := range st.Outputs {
+			if o.Name == mangoOutputName && o.Active {
+				r = o.Rect
+			}
+		}
+	}
+	if r.empty() {
+		return fmt.Errorf("%s is not switched on", mangoOutputName)
+	}
+	leave, ok := hoverPen(absRange/2, absRange/2)
+	if !ok {
+		return errors.New("the pen is busy or missing, so its device rule could not be tried")
+	}
+	defer leave()
+	cx, cy := float64(r.X)+float64(r.W)/2, float64(r.Y)+float64(r.H)/2
+	deadline := time.Now().Add(mangoProbeWait)
+	for {
+		x, y, mon, err := mangoCursor(s.sock)
+		if err != nil {
+			return err
+		}
+		if mon == mangoOutputName && math.Abs(x-cx) <= 2 && math.Abs(y-cy) <= 2 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return mangoRuleMissing(mangoPenDevice)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// mangoCursor asks mango where its cursor is.
+func mangoCursor(sock string) (x, y float64, monitor string, err error) {
+	reply, err := mangoCall(sock, "get cursorpos")
+	if err != nil {
+		return 0, 0, "", err
+	}
+	var p struct {
+		X, Y    float64
+		Monitor string
+	}
+	if err := json.Unmarshal(reply, &p); err != nil {
+		return 0, 0, "", fmt.Errorf("mango cursor: %w", err)
+	}
+	return p.X, p.Y, p.Monitor, nil
+}
+
+// mangoConfigHasRule reports whether the configuration of the mango behind
+// sock has a device rule mapping device to the output: the file mango
+// loaded (its -c argument, else ~/.config/mango/config.conf) and the files
+// it sources. TOML configurations are not read.
+func mangoConfigHasRule(sock, device string) bool {
+	path := ""
+	if pid := mangoPID(sock); pid > 0 {
+		args := procCmdline(pid)
+		for i, a := range args {
+			if a == "-c" && i+1 < len(args) {
+				path = args[i+1]
+			} else if strings.HasPrefix(a, "-c") && len(a) > 2 {
+				path = a[2:]
+			}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if path == "" {
+		path = filepath.Join(home, ".config", "mango", "config.conf")
+	}
+	seen := map[string]bool{}
+	var has func(path string, depth int) bool
+	has = func(path string, depth int) bool {
+		if depth > 8 || seen[path] {
+			return false
+		}
+		seen[path] = true
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok || strings.HasPrefix(key, "#") {
+				continue
+			}
+			key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"`)
+			switch key {
+			case "device_rule":
+				if mangoRuleMaps(value, device) {
+					return true
+				}
+			case "source", "source_optional":
+				src := value
+				if rest, ok := strings.CutPrefix(src, "~/"); ok {
+					src = filepath.Join(home, rest)
+				} else if !filepath.IsAbs(src) {
+					src = filepath.Join(filepath.Dir(path), src)
+				}
+				if has(src, depth+1) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return has(path, 0)
+}
+
+// mangoRuleMaps reports whether a device rule's fields match device by name
+// (or vendor:product:name identifier) and map it to the output.
+func mangoRuleMaps(rule, device string) bool {
+	named, mapped := false, false
+	for _, f := range strings.Split(rule, ",") {
+		k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
+		v = strings.TrimSpace(v)
+		switch strings.TrimSpace(k) {
+		case "name":
+			named = v == device || mangoIdentifier.MatchString(v) && strings.HasSuffix(v, ":"+device)
+		case "monitor":
+			mapped = v == mangoOutputName
+		}
+	}
+	return named && mapped
+}
+
+var mangoIdentifier = regexp.MustCompile(`^\d+:\d+:`)
+
+// mangoPID is the pid in mango's socket name, mango-<pid>.sock.
+func mangoPID(sock string) int {
+	base := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(sock), "mango-"), ".sock")
+	pid, _ := strconv.Atoi(base)
+	return pid
 }
 
 // Remove destroys the output, unless the user has headless outputs of their
