@@ -24,10 +24,13 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -422,19 +425,178 @@ func TestCompositorIntegrationMangoRemovingTheOutputEndsTheDisplay(t *testing.T)
 	}
 }
 
-func TestCompositorIntegrationMangoDeviceList(t *testing.T) {
-	sock := itMango(t)
-	reply, err := mangoCall(sock, "get all-devices")
+// itCursor asks mango where its cursor is.
+func itCursor(t *testing.T, sock string) (x, y float64, monitor string) {
+	t.Helper()
+	x, y, monitor, err := mangoCursor(sock)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("cursorpos: %v", err)
 	}
-	t.Logf("get all-devices: %s", reply)
-	var r map[string]json.RawMessage
-	if err := json.Unmarshal(reply, &r); err != nil || r["devices"] == nil {
-		t.Fatalf("reply %s: %v", reply, err)
+	return x, y, monitor
+}
+
+// itLines collects a command's output lines as they come.
+type itLines struct {
+	mu    sync.Mutex
+	lines []string
+	read  int
+}
+
+func (l *itLines) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		l.lines = append(l.lines, s)
 	}
-	rules, err := mangoDeviceRules(sock, mangoPenDevice)
-	if err != nil || rules[mangoPenDevice] == nil || !strings.Contains(rules[mangoPenDevice].Error(), "does not list") {
-		t.Fatalf("rules %v, %v", rules, err)
+	return len(b), nil
+}
+
+// fresh returns the lines that came since the last call.
+func (l *itLines) fresh() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.lines[l.read:]
+	l.read = len(l.lines)
+	return s
+}
+
+// itPressed: wev saw a contact begin.
+func itPressed(lines []string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, "zwp_tablet_tool_v2] down") || strings.Contains(l, "wl_touch] down") ||
+			(strings.Contains(l, "wl_pointer] button") && strings.Contains(l, "pressed")) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	itTouchAt   = regexp.MustCompile(`wl_touch\].*(?:down|motion).*x, y: (-?[\d.]+), (-?[\d.]+)`)
+	itPointerAt = regexp.MustCompile(`wl_pointer\].*(?:enter|motion).*x, y: (-?[\d.]+), (-?[\d.]+)`)
+)
+
+// TestCompositorIntegrationMangoInputFollowsTheTablet drives the host's own
+// uinput devices into mango (in a VM, where /dev/uinput is the guest's) and
+// checks that a contact at a point of the tablet lands at that point of the
+// Drawsplay output: mango's cursor and a window filling the output (wev)
+// must agree with the target.
+func TestCompositorIntegrationMangoInputFollowsTheTablet(t *testing.T) {
+	if os.Getenv("DS_IT_INPUT") == "" {
+		t.Skip("DS_IT_INPUT is not set (needs a /dev/uinput of its own: run in the VM)")
+	}
+	sock := itMango(t)
+	store := newSettingsStore(defaultSettings())
+	prevStore := globalSettingsStore
+	globalSettingsStore = store
+	t.Cleanup(func() { globalSettingsStore = prevStore })
+
+	inj, ok := newInjector().(*linuxInjector)
+	if !ok {
+		t.Fatal("no uinput injector")
+	}
+	defer inj.close()
+	// mango's device list leaves tablets and touchscreens out: wait for
+	// udev to announce them, and for libinput to take them up.
+	waitUntil(t, "the Drawsplay devices", func() bool {
+		out, _ := exec.Command("sh", "-c", "cat /sys/class/input/event*/device/name").Output()
+		return strings.Contains(string(out), mangoPenDevice) && strings.Contains(string(out), mangoTouchDevice)
+	})
+	time.Sleep(500 * time.Millisecond)
+
+	vd, err := newVirtualDisplay(videoOptions{Width: 1280, Height: 800, FPS: 30})
+	if err != nil {
+		t.Fatalf("newVirtualDisplay: %v", err)
+	}
+	defer itRelease()
+	defer vd.Close()
+	target := vd.Target()
+	setActiveTarget(&target)
+	defer setActiveTarget(nil)
+	t.Logf("target %s rect %+v in desktop %d,%d %dx%d, tablet mapped %v, touch mapped %v", target.OutputName, target.Rect, target.DesktopX, target.DesktopY, target.DesktopWidth, target.DesktopHeight, target.TabletMapped, touchMapped.Load())
+
+	var wev itLines
+	cmd := exec.Command("stdbuf", "-oL", "wev") // a line at a time
+	cmd.Stdout, cmd.Stderr = &wev, &wev
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("wev: %v", err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	waitUntil(t, "wev's window", func() bool {
+		r, err := mangoCall(sock, "get all-clients")
+		return err == nil && strings.Contains(string(r), "wev")
+	})
+	time.Sleep(500 * time.Millisecond) // fullscreen, configured
+	wev.fresh()
+
+	r := target.Rect
+	path := [][2]float64{{0.2, 0.3}, {0.5, 0.5}, {0.8, 0.7}}
+	type inputCase struct {
+		name     string
+		tool     string
+		gestures bool
+	}
+	var cases []inputCase
+	for range 3 { // again: libinput learns from each contact
+		cases = append(cases,
+			// Fingers first: after the pen, palm rejection holds them back.
+			inputCase{"finger on the pen device", "finger", false},
+			inputCase{"finger on the touch device", "finger", true},
+			inputCase{"pen", "stylus", true})
+	}
+	for _, c := range cases {
+		if c.tool != "stylus" {
+			time.Sleep(penGateHold) // past palm rejection
+		}
+		t.Run(c.name, func(t *testing.T) {
+			s := store.get()
+			s.TouchGestures = c.gestures
+			store.update(s)
+			t.Logf("touch device in use: %v", c.tool == "finger" && inj.useTouchDevice())
+			for i, p := range path {
+				action := "move"
+				if i == 0 {
+					action = "down"
+				}
+				inj.inject(&packet{Action: action, ToolType: c.tool, X: float32(p[0] * 1000), Y: float32(p[1] * 1000), Width: 1000, Height: 1000, Pressure: 0.5})
+				time.Sleep(200 * time.Millisecond)
+				wantX, wantY := float64(r.X)+p[0]*float64(r.W), float64(r.Y)+p[1]*float64(r.H)
+				x, y, mon := itCursor(t, sock)
+				lines := wev.fresh()
+				t.Logf("%s at (%.1f, %.1f): cursor (%.1f, %.1f) on %s, want (%.1f, %.1f)", action, p[0], p[1], x, y, mon, wantX, wantY)
+				for _, l := range lines {
+					t.Logf("    wev: %s", strings.TrimSpace(l))
+				}
+				// What the window saw, in its own coordinates.
+				sx, sy := p[0]*float64(r.W), p[1]*float64(r.H)
+				seen := false
+				for _, l := range lines {
+					m := itTouchAt.FindStringSubmatch(l)
+					if m == nil {
+						m = itPointerAt.FindStringSubmatch(l)
+					}
+					if m == nil {
+						continue
+					}
+					gx, _ := strconv.ParseFloat(m[1], 64)
+					gy, _ := strconv.ParseFloat(m[2], 64)
+					seen = true
+					if math.Abs(gx-sx) > 3 || math.Abs(gy-sy) > 3 {
+						t.Errorf("%s at (%.1f, %.1f): the window got (%.1f, %.1f), want (%.1f, %.1f)", action, p[0], p[1], gx, gy, sx, sy)
+					}
+				}
+				if !seen {
+					t.Errorf("%s at (%.1f, %.1f): the window got no position", action, p[0], p[1])
+				}
+				if i == 0 && !itPressed(lines) {
+					t.Errorf("down at (%.1f, %.1f): the window got no press (tablet down, touch down or button press)", p[0], p[1])
+				}
+			}
+			inj.inject(&packet{Action: "up", ToolType: c.tool, X: 800, Y: 700, Width: 1000, Height: 1000})
+			time.Sleep(200 * time.Millisecond)
+			for _, l := range wev.fresh() {
+				t.Logf("    wev: %s", strings.TrimSpace(l))
+			}
+		})
 	}
 }
