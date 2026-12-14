@@ -13,7 +13,7 @@ Paths under `docs/` and `desktop/docs/` are maintainer notes kept out of the pub
 
 ### Host (Windows or Linux)
 
-- Go **1.26+** (`host/go.mod` says `go 1.26.0` with `toolchain go1.26.11`; an older Go downloads that toolchain automatically unless `GOTOOLCHAIN=local` is set)
+- Go **1.26+** (`host/go.mod` says `go 1.26.0` with `toolchain go1.26.12`; an older Go downloads that toolchain automatically unless `GOTOOLCHAIN=local` is set)
 - `ffmpeg` on your PATH (required at runtime for video streaming)
 - `adb` from Android Platform Tools is optional and only needed for the legacy ADB-reverse transport or app installation/debugging.
 
