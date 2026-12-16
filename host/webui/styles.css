@@ -422,6 +422,30 @@ button.link-button {
   color: var(--accent); font-weight: 600; text-decoration: underline;
 }
 #footer-update { margin-left: 8px; color: var(--accent); }
+.update-banner {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 10px 10px 16px;
+  background: linear-gradient(145deg, var(--panel-raised), var(--panel));
+  border: 1px solid var(--accent); border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 12%);
+}
+.update-banner-icon { flex: none; width: 22px; height: 22px; color: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.update-banner-text { flex: 1; min-width: 0; margin: 0; font-weight: 600; }
+.update-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.update-banner-actions button { width: auto; min-height: 38px; margin: 0; padding: .4rem .9rem; }
+.update-banner-link { color: var(--accent); font-size: .9rem; font-weight: 600; }
+button.update-banner-dismiss {
+  flex: none; width: 38px; min-height: 38px; margin: 0; padding: 8px;
+  background: none; color: var(--muted); border-radius: 8px;
+}
+button.update-banner-dismiss:hover:not(:disabled) { color: var(--text); background: var(--panel-raised); filter: none; }
+.update-banner-dismiss svg { display: block; width: 20px; height: 20px; stroke-width: 2; stroke-linecap: round; }
+@media (max-width: 560px) {
+  .update-banner { flex-wrap: wrap; }
+  .update-banner-text { flex-basis: calc(100% - 100px); }
+  .update-banner-actions { order: 3; flex-basis: 100%; }
+}
 .save-bar {
   position: fixed; z-index: 5; bottom: 12px; left: 50%; transform: translateX(-50%);
   width: min(840px, calc(100% - 24px)); display: flex; align-items: center; gap: 12px;

@@ -10,6 +10,18 @@
 <body>
 <a class="skip-link" href="#overview">Skip to host overview</a>
 <main>
+  <section id="update-banner" class="update-banner" aria-label="Update available" hidden>
+    <svg class="update-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg>
+    <p id="update-banner-text" class="update-banner-text"></p>
+    <div class="update-banner-actions">
+      <button id="update-banner-install" type="button" hidden>Install update</button>
+      <a id="update-banner-download" class="update-banner-link" target="_blank" rel="noopener noreferrer" hidden>Download</a>
+      <a class="update-banner-link" href="#update-panel">Details</a>
+    </div>
+    <button id="update-banner-dismiss" type="button" class="update-banner-dismiss" aria-label="Dismiss update notice" title="Dismiss">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </section>
   <div class="header">
     <div class="brand">
       <h1><img src="icon.png" alt="">DrawSplay</h1>

@@ -1804,7 +1804,55 @@ function renderUpdate(v) {
   const footer = $("footer-update");
   footer.hidden = v.state !== "available";
   footer.textContent = v.latest ? `· ${v.latest} available` : "";
+
+  renderUpdateBanner(v, busy, releaseURL);
 }
+
+// The banner at the top of the page announces an available update until the
+// user dismisses it; a dismissal lasts until a newer version comes out. It
+// stays up through an install started from it, showing its progress.
+const UPDATE_BANNER_DISMISSED_KEY = "drawsplay.updateBannerDismissed";
+
+function updateBannerDismissed(version) {
+  try {
+    return localStorage.getItem(UPDATE_BANNER_DISMISSED_KEY) === version;
+  } catch (_e) {
+    return false;
+  }
+}
+
+function renderUpdateBanner(v, busy, releaseURL) {
+  const banner = $("update-banner");
+  const relevant = v.latest && (v.state === "available" || (busy && v.state !== "checking"));
+  const show = !!relevant && !updateBannerDismissed(v.latest);
+  if (!show && banner.contains(document.activeElement)) $("overview").focus({ preventScroll: true });
+  banner.hidden = !show;
+  if (!show) return;
+  const [text] = updateSummaryText(v);
+  setText($("update-banner-text"), text);
+  const install = $("update-banner-install");
+  install.hidden = !v.canInstall;
+  install.disabled = busy;
+  setText(install, busy ? "Installing…" : `Install ${v.latest}`);
+  const download = $("update-banner-download");
+  download.hidden = v.canInstall || !releaseURL;
+  if (releaseURL) download.href = releaseURL;
+  else download.removeAttribute("href");
+  $("update-banner-dismiss").hidden = busy;
+}
+
+$("update-banner-dismiss").addEventListener("click", () => {
+  const v = updateView;
+  if (v && v.latest) {
+    try {
+      localStorage.setItem(UPDATE_BANNER_DISMISSED_KEY, v.latest);
+    } catch (_e) {
+      // Storage is off: the banner stays dismissed until the page reloads.
+    }
+  }
+  $("overview").focus({ preventScroll: true });
+  $("update-banner").hidden = true;
+});
 
 async function refreshUpdate() {
   let v;
@@ -1854,7 +1902,9 @@ $("update-check-btn").addEventListener("click", async () => {
   }
 });
 
-$("update-install-btn").addEventListener("click", async () => {
+// installUpdate asks before installing the latest version, from the update
+// panel or the banner.
+async function installUpdate() {
   const v = updateView;
   if (!v || !v.latest) return;
   const ok = confirm(
@@ -1862,6 +1912,7 @@ $("update-install-btn").addEventListener("click", async () => {
     (hostOSName === "windows" ? " Windows asks for administrator approval." : ""));
   if (!ok) return;
   $("update-install-btn").disabled = true;
+  $("update-banner-install").disabled = true;
   try {
     updateInstallFrom = v.current;
     updateHostWentAway = false;
@@ -1871,8 +1922,12 @@ $("update-install-btn").addEventListener("click", async () => {
     $("update-error").hidden = false;
     $("update-error").textContent = e.message;
     $("update-install-btn").disabled = false;
+    $("update-banner-install").disabled = false;
+    if (!$("update-banner").hidden) showMsg(e.message, false, $("update-banner-install"));
   }
-});
+}
+$("update-install-btn").addEventListener("click", installUpdate);
+$("update-banner-install").addEventListener("click", installUpdate);
 
 ensureCSRF().catch((e) => showMsg(e.message, false));
 try {
