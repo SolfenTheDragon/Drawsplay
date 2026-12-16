@@ -50,6 +50,9 @@ func platformSetupFix(action string, cfg settings) (msg string, handled bool, er
 			return "", true, err
 		}
 		return "The virtual display is ready.", true, nil
+	case setupFixTouchMapping:
+		msg, err := runTouchMappingFix()
+		return msg, true, err
 	case setupFixUnloadVkms:
 		if err := unloadBlockedVkms(); err != nil {
 			return "", true, err

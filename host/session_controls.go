@@ -121,6 +121,9 @@ func currentSetupChecklist(cfg settings) setupChecklist {
 				Action: "Extending the desktop under Wayland needs GNOME, KDE Plasma, sway, Hyprland or mango. Log into one of them, or into an X11 session (such as Cinnamon) and load vkms.",
 			})
 		}
+		if item, ok := touchSetupItem(cfg); ok {
+			items = append(items, item)
+		}
 		if containsWarning(warnings, "gstreamer") || containsWarning(warnings, "pipewire") {
 			items = append(items, setupCheckItem{
 				Key:   "linux-wayland-capture",

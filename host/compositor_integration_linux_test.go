@@ -600,3 +600,73 @@ func TestCompositorIntegrationMangoInputFollowsTheTablet(t *testing.T) {
 		})
 	}
 }
+
+// TestCompositorIntegrationMangoInputFixAddsTheRules starts from a mango
+// without DrawSplay's device rules (run.sh norules): the setup checklist's
+// fix adds them and reloads mango's configuration, and mapping the tablet
+// again finds both devices on the Drawsplay output.
+func TestCompositorIntegrationMangoInputFixAddsTheRules(t *testing.T) {
+	if os.Getenv("DS_IT_INPUT") == "" {
+		t.Skip("DS_IT_INPUT is not set (needs a /dev/uinput of its own: run in the VM)")
+	}
+	sock := itMango(t)
+	if mangoConfigHasRule(sock, mangoPenDevice) {
+		t.Skip("mango's configuration has the rules already (run.sh norules)")
+	}
+	store := newSettingsStore(defaultSettings())
+	prevStore := globalSettingsStore
+	globalSettingsStore = store
+	t.Cleanup(func() { globalSettingsStore = prevStore })
+	inj, ok := newInjector().(*linuxInjector)
+	if !ok {
+		t.Fatal("no uinput injector")
+	}
+	defer inj.close()
+	waitUntil(t, "the Drawsplay devices", func() bool {
+		out, _ := exec.Command("sh", "-c", "cat /sys/class/input/event*/device/name").Output()
+		return strings.Contains(string(out), mangoPenDevice) && strings.Contains(string(out), mangoTouchDevice)
+	})
+	time.Sleep(500 * time.Millisecond)
+
+	vd, err := newVirtualDisplay(videoOptions{Width: 1280, Height: 800, FPS: 30})
+	if err != nil {
+		t.Fatalf("newVirtualDisplay: %v", err)
+	}
+	defer itRelease()
+	if target := vd.Target(); target.TabletMapped || touchMapped.Load() {
+		t.Fatalf("mapped without rules: tablet %v, touch %v", target.TabletMapped, touchMapped.Load())
+	}
+	item, shown := touchSetupItem(store.get())
+	if !shown || item.OK || item.Fix != setupFixTouchMapping {
+		t.Fatalf("checklist item = %+v, shown %v", item, shown)
+	}
+	msg, err := mangoAddDeviceRules(sock)
+	if err != nil {
+		t.Fatalf("mangoAddDeviceRules: %v", err)
+	}
+	t.Log(msg)
+	conf, _ := os.ReadFile(mangoConfigFile(sock))
+	t.Logf("config now:\n%s", conf)
+	// What the fix's video restart does: a new session on the same output.
+	vd.Close()
+	time.Sleep(300 * time.Millisecond)
+	vd, err = newVirtualDisplay(videoOptions{Width: 1280, Height: 800, FPS: 30})
+	if err != nil {
+		t.Fatalf("newVirtualDisplay after the fix: %v", err)
+	}
+	defer vd.Close()
+	target := vd.Target()
+	if !target.TabletMapped || !touchMapped.Load() {
+		t.Fatalf("after the fix: tablet mapped %v, touch mapped %v (%v)", target.TabletMapped, touchMapped.Load(), lastTouchMapping.Load())
+	}
+	if item, _ := touchSetupItem(store.get()); !item.OK {
+		t.Fatalf("checklist item after the fix = %+v", item)
+	}
+	// Where the fingers then land is TestCompositorIntegrationMangoInputFollowsTheTablet's
+	// business (run.sh rules).
+	setActiveTarget(&target)
+	defer setActiveTarget(nil)
+	if !inj.useTouchDevice() {
+		t.Fatal("fingers do not use the touch device after the fix")
+	}
+}

@@ -12,7 +12,10 @@ package main
 // but not set their mode, hence wlr-output-management. Its only way to
 // change a device rule at runtime, setoption, also reruns the configuration's
 // exec lines, so the host never uses it: the Drawsplay Pen and Touch follow
-// the output only through device rules in the user's configuration.
+// the output only through device rules in the user's configuration. The
+// setup checklist's fix (touch_mapping_fix_linux.go) adds them there when
+// the user asks, and reloads the configuration as Super+R does
+// (mangoAddDeviceRules).
 //
 // mango's device list leaves tablets and touchscreens out, so MapTablet
 // finds the pen's rule by trying it: the pen hovers at the middle of the
@@ -29,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"os"
@@ -262,9 +266,17 @@ func (s *mangoOutput) Configure(c wlExtConfig) error {
 func (s *mangoOutput) MapTablet() error {
 	err := s.probePen()
 	touch := err
-	if err == nil && !mangoConfigHasRule(s.sock, mangoTouchDevice) || err != nil && strings.Contains(err.Error(), "device_rule") {
-		// Fingers follow the touch device's rule only once the pen's works.
+	hasTouch := mangoConfigHasRule(s.sock, mangoTouchDevice)
+	switch {
+	case err == nil && !hasTouch:
 		touch = mangoRuleMissing(mangoTouchDevice)
+	case err != nil && strings.Contains(err.Error(), "device_rule"):
+		// Fingers follow the touch device's rule only once the pen's works.
+		if hasTouch {
+			touch = fmt.Errorf("mango does not apply the pen's device rule, which fingers need first (%w)", err)
+		} else {
+			touch = mangoRuleMissing(mangoPenDevice, mangoTouchDevice)
+		}
 	}
 	noteTouchMapping("mango", mangoOutputName, touch)
 	if err != nil && strings.Contains(err.Error(), "device_rule") {
@@ -277,8 +289,82 @@ func (s *mangoOutput) MapTablet() error {
 // output layout.
 func (s *mangoOutput) SpansDesktop() bool { return true }
 
-func mangoRuleMissing(device string) error {
-	return fmt.Errorf("add `device_rule=name:%s,monitor:%s` to mango's configuration", device, mangoOutputName)
+func mangoRuleMissing(devices ...string) error {
+	rules := make([]string, len(devices))
+	for i, d := range devices {
+		rules[i] = "`" + mangoDeviceRule(d) + "`"
+	}
+	return fmt.Errorf("add %s to mango's configuration", strings.Join(rules, " and "))
+}
+
+func mangoDeviceRule(device string) string {
+	return fmt.Sprintf("device_rule=name:%s,monitor:%s", device, mangoOutputName)
+}
+
+// mangoAddDeviceRules puts the device rules mango's configuration lacks into
+// it and has mango reload it, as Super+R does by default; the next MapTablet
+// tries them. A configuration mango read from the system is copied to the
+// user's first. It reports what it did.
+func mangoAddDeviceRules(sock string) (string, error) {
+	path := mangoConfigFile(sock)
+	if strings.HasSuffix(path, ".toml") {
+		return "", fmt.Errorf("mango reads %s, a TOML configuration DrawSplay does not edit: map the devices %q and %q to the monitor %q there, reload mango's configuration, then reconnect the tablet",
+			path, mangoPenDevice, mangoTouchDevice, mangoOutputName)
+	}
+	var missing []string
+	for _, d := range []string{mangoPenDevice, mangoTouchDevice} {
+		if !mangoConfigHasRule(sock, d) {
+			missing = append(missing, mangoDeviceRule(d))
+		}
+	}
+	done := "mango's configuration already maps the tablet's pen and touch devices to " + mangoOutputName + "; mango reloaded it."
+	if len(missing) > 0 {
+		if path == mangoSystemConfig {
+			user := mangoUserConfig()
+			if err := copyMangoConfig(path, user); err != nil {
+				return "", err
+			}
+			path = user
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+		if err != nil {
+			return "", fmt.Errorf("could not add the device rules to mango's configuration: %w", err)
+		}
+		_, err = fmt.Fprintf(f, "\n# DrawSplay: the tablet's pen and fingers land on its display\n%s\n", strings.Join(missing, "\n"))
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return "", fmt.Errorf("could not add the device rules to %s: %w", path, err)
+		}
+		log.Printf("mango: added %s to %s", strings.Join(missing, ", "), path)
+		done = fmt.Sprintf("Added the tablet's device rules to %s; mango reloaded it.", path)
+	}
+	if err := mangoDispatch(sock, "reload_config"); err != nil {
+		return "", fmt.Errorf("the device rules are in %s, but mango did not reload it (%v): reload mango's configuration (Super+R by default), then reconnect the tablet", path, err)
+	}
+	return done, nil
+}
+
+// copyMangoConfig starts the user's configuration from the system's, so
+// adding to it keeps mango's defaults.
+func copyMangoConfig(from, to string) error {
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return fmt.Errorf("could not read mango's configuration: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return fmt.Errorf("could not make %s: %w", filepath.Dir(to), err)
+	}
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("could not start %s from mango's defaults: %w", to, err)
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // mangoProbeWait bounds the wait for mango's cursor to follow the probe.
@@ -336,13 +422,22 @@ func mangoCursor(sock string) (x, y float64, monitor string, err error) {
 	return p.X, p.Y, p.Monitor, nil
 }
 
-// mangoConfigHasRule reports whether the configuration of the mango behind
-// sock has a device rule mapping device to the output: the file mango
-// loaded (its -c argument, else ~/.config/mango/config.conf) and the files
-// it sources. TOML configurations are not read.
-func mangoConfigHasRule(sock, device string) bool {
-	path := ""
+// mangoSystemConfig is the configuration mango falls back to when the user
+// has none. A variable for tests.
+var mangoSystemConfig = "/etc/mango/config.conf"
+
+// mangoUserConfig is the user's own mango configuration file.
+func mangoUserConfig() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "mango", "config.conf")
+}
+
+// mangoConfigFile is the configuration file the mango behind sock loaded:
+// its -c argument (relative to mango's working directory), else the user's
+// config.conf, else their config.toml, else the system's.
+func mangoConfigFile(sock string) string {
 	if pid := mangoPID(sock); pid > 0 {
+		path := ""
 		args := procCmdline(pid)
 		for i, a := range args {
 			if a == "-c" && i+1 < len(args) {
@@ -351,11 +446,30 @@ func mangoConfigHasRule(sock, device string) bool {
 				path = a[2:]
 			}
 		}
+		if path != "" {
+			if !filepath.IsAbs(path) {
+				if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
+					path = filepath.Join(cwd, path)
+				}
+			}
+			return path
+		}
 	}
+	user := mangoUserConfig()
+	for _, p := range []string{user, strings.TrimSuffix(user, ".conf") + ".toml", mangoSystemConfig} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return user
+}
+
+// mangoConfigHasRule reports whether the configuration of the mango behind
+// sock (mangoConfigFile) has a device rule mapping device to the output, in
+// the file or the files it sources. TOML configurations are not read.
+func mangoConfigHasRule(sock, device string) bool {
+	path := mangoConfigFile(sock)
 	home, _ := os.UserHomeDir()
-	if path == "" {
-		path = filepath.Join(home, ".config", "mango", "config.conf")
-	}
 	seen := map[string]bool{}
 	var has func(path string, depth int) bool
 	has = func(path string, depth int) bool {

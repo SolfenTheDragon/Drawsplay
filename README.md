@@ -136,7 +136,7 @@ The settings page's **Troubleshooting** section shows setup checks and can save 
 #### Linux: mirror instead of an extra display
 
 - **Wayland:** use GNOME, KDE Plasma 6, sway, Hyprland or mango.
-- **mango:** pen and touch land on the tablet's display either way, but multi-touch gestures (pinch, two-finger scroll) need mango's config to map the tablet's devices there. Add these two lines, then reload mango's config:
+- **mango:** pen and touch land on the tablet's display either way, but multi-touch gestures (pinch, two-finger scroll) need mango's config to map the tablet's devices there. While the tablet is connected, **Add mango device rules** under Troubleshooting in the Web UI does this: it adds the two lines below to the config mango loaded (starting yours from mango's defaults if you have none), reloads it as Super+R does, and restarts the video. A TOML config is left for you to edit. By hand, add these two lines, reload mango's config, then reconnect the tablet:
 
   ```
   device_rule=name:Drawsplay Pen,monitor:Drawsplay

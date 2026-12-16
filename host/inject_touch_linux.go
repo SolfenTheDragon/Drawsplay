@@ -48,6 +48,19 @@ const (
 // display target goes away (setActiveTarget).
 var touchMapped atomic.Bool
 
+// touchDevicePresent reports that the injector made the Drawsplay Touch
+// device, so a missing mapping costs the session its gestures.
+var touchDevicePresent atomic.Bool
+
+// touchMappingNote is the last attempt to map the Drawsplay Touch device in
+// this session, for the setup checklist (touch_mapping_fix_linux.go).
+type touchMappingNote struct {
+	Label, Output string
+	Err           error
+}
+
+var lastTouchMapping atomic.Pointer[touchMappingNote]
+
 // setTouchscreenOutput writes a compositor's "touchscreen -> monitor"
 // setting for the Drawsplay Touch device. A variable for tests.
 var setTouchscreenOutput = runGsettingsSetTouchscreenOutput
@@ -70,6 +83,7 @@ func runGsettingsSetTouchscreenOutput(c x11TabletCompositor, spec monitorSpec) e
 // noteTouchMapping records the outcome of mapping the Drawsplay Touch device
 // onto output; without a mapping, fingers keep using the pen device.
 func noteTouchMapping(label, output string, err error) {
+	lastTouchMapping.Store(&touchMappingNote{Label: label, Output: output, Err: err})
 	if err != nil {
 		touchMapped.Store(false)
 		log.Printf("%s: could not map Drawsplay Touch to %s (%v); fingers use the pen device (no multi-touch gestures)", label, output, err)
@@ -263,4 +277,7 @@ func (l *linuxInjector) cancelTouches() {
 	l.writeEvents(l.touchFd, events)
 }
 
-func clearTouchMapped() { touchMapped.Store(false) }
+func clearTouchMapped() {
+	touchMapped.Store(false)
+	lastTouchMapping.Store(nil)
+}

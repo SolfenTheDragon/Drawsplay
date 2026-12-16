@@ -23,6 +23,7 @@ const (
 	setupFixWaylandCapture = "install-wayland-capture"
 	setupFixVirtualDisplay = "setup-virtual-display"
 	setupFixUnloadVkms     = "unload-vkms"
+	setupFixTouchMapping   = "map-touch"
 )
 
 // errPasswordPromptDismissed: the user closed the polkit prompt, or is not

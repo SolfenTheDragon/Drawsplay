@@ -22,6 +22,8 @@ type fakeMango struct {
 	om     *fakeOutputMgmt
 	cursor string // get cursorpos's answer
 	cmds   []string
+	// noReload makes reload_config fail as an older mango without it does.
+	noReload bool
 }
 
 func (m *fakeMango) serve(c net.Conn) {
@@ -35,6 +37,7 @@ func (m *fakeMango) serve(c net.Conn) {
 	m.cmds = append(m.cmds, cmd)
 	om := m.om
 	cursor := m.cursor
+	noReload := m.noReload
 	m.mu.Unlock()
 	reply := `{"success":true}`
 	switch cmd {
@@ -42,6 +45,10 @@ func (m *fakeMango) serve(c net.Conn) {
 		om.add(fakeHeadlessHead("Drawsplay", true))
 	case "dispatch destroy_all_virtual_output":
 		om.remove(func(h *fakeWlrHead) bool { return h.headless })
+	case "dispatch reload_config":
+		if noReload {
+			reply = `{"error":"unknown function"}`
+		}
 	case "get version":
 		reply = `{"version":"0.19.14"}`
 	case "get cursorpos":
@@ -189,6 +196,19 @@ func TestMangoBackendMakesConfiguresAndRemovesItsOutput(t *testing.T) {
 	if touchMapped.Load() {
 		t.Fatal("touch counted as mapped while the pen is not")
 	}
+	// The touch rule is there, so the note blames the pen's.
+	if n := lastTouchMapping.Load(); n == nil || n.Label != "mango" || n.Err == nil || !strings.Contains(n.Err.Error(), "pen's device rule") {
+		t.Fatalf("touch note with only the touch rule = %+v", n)
+	}
+	// Neither rule: the note names both.
+	os.WriteFile(conf, nil, 0o644)
+	if err := hd.MapTablet(); err == nil {
+		t.Fatal("MapTablet without rules worked")
+	}
+	if n := lastTouchMapping.Load(); n == nil || n.Err == nil ||
+		!strings.Contains(n.Err.Error(), "device_rule=name:Drawsplay Pen,monitor:Drawsplay` and `device_rule=name:Drawsplay Touch,monitor:Drawsplay") {
+		t.Fatalf("touch note without rules = %+v", n)
+	}
 	m.takeCmds()
 
 	// The only headless output: destroyed, and the laptop's screen comes
@@ -300,5 +320,122 @@ func TestMangoIPCErrors(t *testing.T) {
 	t.Setenv("MANGO_INSTANCE_SIGNATURE", filepath.Join(dir, "missing.sock"))
 	if mangoSocket() != "" {
 		t.Fatal("a missing socket was accepted")
+	}
+}
+
+// mangoConfigFixture runs a fake mango whose socket names pid, with HOME a
+// fresh directory and mango started as args.
+func mangoConfigFixture(t *testing.T, pid int, args ...string) (sock, home string, m *fakeMango) {
+	t.Helper()
+	dir := shortTempDir(t)
+	sock = filepath.Join(dir, fmt.Sprintf("mango-%d.sock", pid))
+	m = &fakeMango{}
+	serveUnix(t, sock, m.serve)
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	prevCmd, prevSys := procCmdline, mangoSystemConfig
+	procCmdline = func(p int) []string {
+		if p == pid {
+			return append([]string{"mango"}, args...)
+		}
+		return nil
+	}
+	mangoSystemConfig = filepath.Join(t.TempDir(), "system.conf")
+	t.Cleanup(func() { procCmdline, mangoSystemConfig = prevCmd, prevSys })
+	return sock, home, m
+}
+
+func TestMangoAddDeviceRulesAddsWhatIsMissingAndReloads(t *testing.T) {
+	sock, home, m := mangoConfigFixture(t, 4242)
+	conf := filepath.Join(home, ".config", "mango", "config.conf")
+	os.MkdirAll(filepath.Dir(conf), 0o755)
+	os.WriteFile(conf, []byte("bind=SUPER,r,reload_config\ndevice_rule=name:Drawsplay Pen,monitor:Drawsplay\n"), 0o644)
+	msg, err := mangoAddDeviceRules(sock)
+	if err != nil {
+		t.Fatalf("mangoAddDeviceRules: %v", err)
+	}
+	if !strings.Contains(msg, conf) {
+		t.Fatalf("message %q does not name %s", msg, conf)
+	}
+	data, _ := os.ReadFile(conf)
+	if strings.Count(string(data), "device_rule=name:Drawsplay Pen") != 1 || !strings.HasSuffix(string(data), "device_rule=name:Drawsplay Touch,monitor:Drawsplay\n") {
+		t.Fatalf("config =\n%s", data)
+	}
+	if got := m.takeCmds(); fmt.Sprint(got) != "[dispatch reload_config]" {
+		t.Fatalf("commands = %q", got)
+	}
+	// Again: nothing to add, but mango reloads all the same.
+	msg, err = mangoAddDeviceRules(sock)
+	if err != nil || !strings.Contains(msg, "already maps") {
+		t.Fatalf("second run = %q, %v", msg, err)
+	}
+	if again, _ := os.ReadFile(conf); string(again) != string(data) {
+		t.Fatalf("second run changed the config:\n%s", again)
+	}
+	if got := m.takeCmds(); fmt.Sprint(got) != "[dispatch reload_config]" {
+		t.Fatalf("second run's commands = %q", got)
+	}
+}
+
+func TestMangoAddDeviceRulesFollowsTheConfigMangoLoaded(t *testing.T) {
+	// -c with a path relative to where mango started.
+	work := t.TempDir()
+	os.WriteFile(filepath.Join(work, "my.conf"), []byte("source=rules.conf\n"), 0o644)
+	t.Chdir(work)
+	pid := os.Getpid() // /proc/<pid>/cwd is work
+	sock, home, _ := mangoConfigFixture(t, pid, "-c", "my.conf")
+	if _, err := mangoAddDeviceRules(sock); err != nil {
+		t.Fatalf("mangoAddDeviceRules: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(work, "my.conf")); strings.Count(string(data), "device_rule=") != 2 {
+		t.Fatalf("my.conf =\n%s", data)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "mango", "config.conf")); err == nil {
+		t.Fatal("the user's default config was written as well")
+	}
+}
+
+func TestMangoAddDeviceRulesStartsFromTheSystemConfig(t *testing.T) {
+	sock, home, _ := mangoConfigFixture(t, 4242)
+	os.WriteFile(mangoSystemConfig, []byte("bind=SUPER,r,reload_config\n"), 0o644)
+	if _, err := mangoAddDeviceRules(sock); err != nil {
+		t.Fatalf("mangoAddDeviceRules: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".config", "mango", "config.conf"))
+	if err != nil || !strings.HasPrefix(string(data), "bind=SUPER,r,reload_config\n") || strings.Count(string(data), "device_rule=") != 2 {
+		t.Fatalf("user config = %q, %v", data, err)
+	}
+	if sys, _ := os.ReadFile(mangoSystemConfig); strings.Contains(string(sys), "device_rule") {
+		t.Fatal("the system config was changed")
+	}
+}
+
+func TestMangoAddDeviceRulesLeavesTOMLAlone(t *testing.T) {
+	sock, home, m := mangoConfigFixture(t, 4242)
+	toml := filepath.Join(home, ".config", "mango", "config.toml")
+	os.MkdirAll(filepath.Dir(toml), 0o755)
+	os.WriteFile(toml, []byte("[global]\n"), 0o644)
+	if _, err := mangoAddDeviceRules(sock); err == nil || !strings.Contains(err.Error(), "TOML") {
+		t.Fatalf("TOML config: %v", err)
+	}
+	if data, _ := os.ReadFile(toml); string(data) != "[global]\n" {
+		t.Fatalf("config.toml = %q", data)
+	}
+	if got := m.takeCmds(); len(got) != 0 {
+		t.Fatalf("commands = %q", got)
+	}
+}
+
+func TestMangoAddDeviceRulesSaysWhenMangoDoesNotReload(t *testing.T) {
+	sock, home, m := mangoConfigFixture(t, 4242)
+	m.noReload = true
+	conf := filepath.Join(home, ".config", "mango", "config.conf")
+	os.MkdirAll(filepath.Dir(conf), 0o755)
+	os.WriteFile(conf, nil, 0o644)
+	if _, err := mangoAddDeviceRules(sock); err == nil || !strings.Contains(err.Error(), "Super+R") {
+		t.Fatalf("without reload_config: %v", err)
+	}
+	if data, _ := os.ReadFile(conf); strings.Count(string(data), "device_rule=") != 2 {
+		t.Fatalf("config =\n%s", data)
 	}
 }

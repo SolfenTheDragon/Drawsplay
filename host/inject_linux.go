@@ -190,6 +190,7 @@ func newInjector() injector {
 			touchFd = tfd
 		}
 	}
+	touchDevicePresent.Store(touchFd >= 0)
 	setOperationalWarning("uinput-runtime", "")
 	log.Printf("Input injection ready (uinput pen tablet, keyboard=%v, multitouch=%v)", kbFd >= 0, touchFd >= 0)
 	l := &linuxInjector{fd: fd, kbFd: kbFd, touchFd: touchFd}
@@ -329,6 +330,7 @@ func (l *linuxInjector) close() {
 		_ = unix.IoctlSetInt(l.touchFd, uiDevDestroy, 0)
 		_ = unix.Close(l.touchFd)
 		l.touchFd = -1
+		touchDevicePresent.Store(false)
 	}
 }
 
